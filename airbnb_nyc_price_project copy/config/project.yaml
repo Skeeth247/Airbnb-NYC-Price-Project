@@ -1,0 +1,10 @@
+project:
+  title: "What Drives Airbnb Nightly Prices in NYC?"
+  snapshot_date: "2026-09-14"
+  target_column: "price"
+  target_name: "price_usd_per_night"
+  group_column: "neighbourhood_cleansed"
+  borough_column: "neighbourhood_group_cleansed"
+  folds: 5
+  random_state: 439
+  primary_price_policy: "keep_all_finite_positive_prices"

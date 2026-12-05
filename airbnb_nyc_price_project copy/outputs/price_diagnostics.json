@@ -1,0 +1,14 @@
+{
+  "target": "price_usd_per_night",
+  "unit": "USD per night",
+  "n": 19406,
+  "min": 17.7,
+  "median": 182.445,
+  "p90": 628.9549999999999,
+  "p95": 880.0,
+  "p99": 2000.0,
+  "p99_5": 3075.2,
+  "max": 31537.82,
+  "count_above_p99": 194,
+  "primary_extreme_price_rule": "retain all finite positive prices; no arbitrary cap"
+}

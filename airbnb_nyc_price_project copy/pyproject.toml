@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "airbnb-nyc-price-project"
+version = "0.1.0"
+description = "CS 439 NYC Airbnb nightly price study starter"
+requires-python = ">=3.10"
+dependencies = [
+  "pandas>=2.1,<3",
+  "numpy>=1.26,<3",
+  "scikit-learn>=1.4,<2",
+  "PyYAML>=6,<7",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,10 @@
+{
+  "rows_in_source": 29918,
+  "duplicate_listing_ids_removed": 0,
+  "blank_price_values": 10512,
+  "unparseable_nonblank_price_values": 0,
+  "missing_or_unparseable_prices_removed": 10512,
+  "nonpositive_prices_removed": 0,
+  "rows_with_valid_positive_price": 19406,
+  "features_used": 11
+}
