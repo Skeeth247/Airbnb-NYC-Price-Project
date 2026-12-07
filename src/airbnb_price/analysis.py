@@ -1,0 +1,179 @@
+"""Model error breakdowns and a comparison of priced and unpriced listings."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from .features import _amenity_count, _parse_bathrooms, parse_price
+
+BOROUGH = "neighbourhood_group_cleansed"
+NEIGHBORHOOD = "neighbourhood_cleansed"
+ROOM_TYPE = "room_type"
+
+# Listing characteristics compared between priced and unpriced listings.
+LISTING_NUMERIC = [
+    "accommodates",
+    "bedrooms",
+    "beds",
+    "bathrooms",
+    "amenities_count",
+]
+
+# Activity fields are excluded from the models (leakage policy) but are useful
+# here to describe which listings lack a price. Used only when present.
+ACTIVITY_NUMERIC = [
+    "availability_365",
+    "number_of_reviews",
+    "number_of_reviews_ltm",
+    "reviews_per_month",
+]
+
+
+# ---------------------------------------------------------------------------
+# Model error breakdowns
+# ---------------------------------------------------------------------------
+
+def _error_summary(predictions: pd.DataFrame, by: list[str]) -> pd.DataFrame:
+    """Summarize out-of-fold errors for each model within each group."""
+    keys = [column for column in by]
+    filled = predictions.copy()
+    for column in keys:
+        filled[column] = filled[column].astype("string").fillna("(missing)")
+
+    table = (
+        filled.groupby(keys + ["model"], as_index=False)
+        .agg(
+            n_listings=("actual_usd", "size"),
+            median_price_usd=("actual_usd", "median"),
+            mae_usd=("abs_error_usd", "mean"),
+            median_abs_error_usd=("abs_error_usd", "median"),
+            mean_error_usd=("error_usd", "mean"),
+            rmse_usd=("error_usd", lambda e: float(np.sqrt(np.mean(e**2)))),
+        )
+    )
+    # MAE relative to a typical price in the group, so groups with very
+    # different price levels can be compared.
+    table["mae_pct_of_median_price"] = (
+        100 * table["mae_usd"] / table["median_price_usd"]
+    )
+    return table.sort_values(keys + ["mae_usd"]).reset_index(drop=True)
+
+
+def error_breakdowns(predictions: pd.DataFrame) -> dict[str, pd.DataFrame]:
+    """Break primary-run errors down by borough, room type and neighborhood.
+
+    ``mean_error_usd`` is predicted minus actual: positive means the model
+    overpredicts prices in that group on average, negative means it
+    underpredicts.
+    """
+    by_neighborhood = _error_summary(predictions, [BOROUGH, NEIGHBORHOOD])
+    held_out_fold = (
+        predictions.groupby(NEIGHBORHOOD)["fold"].first().rename("heldout_fold")
+    )
+    by_neighborhood = by_neighborhood.merge(
+        held_out_fold, left_on=NEIGHBORHOOD, right_index=True, how="left"
+    )
+    return {
+        "errors_by_borough": _error_summary(predictions, [BOROUGH]),
+        "errors_by_room_type": _error_summary(predictions, [ROOM_TYPE]),
+        "errors_by_neighborhood": by_neighborhood,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Priced versus unpriced listings
+# ---------------------------------------------------------------------------
+
+def _price_status_frame(raw: pd.DataFrame) -> pd.DataFrame:
+    """One row per unique listing with a valid-price flag and comparison fields."""
+    df = raw.drop_duplicates(subset="id", keep="first").copy()
+    price = parse_price(df["price"])
+    df["has_valid_price"] = price.notna() & np.isfinite(price) & (price > 0)
+    df["price_status"] = np.where(
+        df["has_valid_price"], "with_price", "without_price"
+    )
+
+    for column in [BOROUGH, ROOM_TYPE]:
+        if column not in df.columns:
+            df[column] = pd.NA
+        df[column] = (
+            df[column].astype("string").replace({"": pd.NA}).fillna("(missing)")
+        )
+
+    for column in ["accommodates", "bedrooms", "beds"] + ACTIVITY_NUMERIC:
+        if column in df.columns:
+            df[column] = pd.to_numeric(df[column], errors="coerce")
+    df["bathrooms"] = _parse_bathrooms(df)
+    if "amenities" in df.columns:
+        df["amenities_count"] = df["amenities"].map(_amenity_count)
+    else:
+        df["amenities_count"] = np.nan
+    return df
+
+
+def _category_comparison(df: pd.DataFrame, column: str) -> pd.DataFrame:
+    """Counts by category, the share of each category lacking a price, and
+    each category's share of the priced and unpriced listings."""
+    counts = pd.crosstab(df[column], df["price_status"])
+    for status in ["with_price", "without_price"]:
+        if status not in counts.columns:
+            counts[status] = 0
+    table = counts[["with_price", "without_price"]].rename(
+        columns={
+            "with_price": "n_with_price",
+            "without_price": "n_without_price",
+        }
+    )
+    table["n_total"] = table["n_with_price"] + table["n_without_price"]
+    table["pct_without_price"] = 100 * table["n_without_price"] / table["n_total"]
+    table["pct_of_priced_listings"] = (
+        100 * table["n_with_price"] / table["n_with_price"].sum()
+    )
+    table["pct_of_unpriced_listings"] = (
+        100 * table["n_without_price"] / table["n_without_price"].sum()
+    )
+    return (
+        table.reset_index()
+        .rename(columns={column: column})
+        .sort_values("n_total", ascending=False)
+        .reset_index(drop=True)
+    )
+
+
+def _numeric_comparison(df: pd.DataFrame) -> pd.DataFrame:
+    """Mean, median and missing share of numeric fields for each price status."""
+    rows = []
+    for column in LISTING_NUMERIC + ACTIVITY_NUMERIC:
+        if column not in df.columns:
+            continue
+        row = {
+            "variable": column,
+            "kind": "model_feature" if column in LISTING_NUMERIC else "activity_descriptive_only",
+        }
+        for status in ["with_price", "without_price"]:
+            values = df.loc[df["price_status"] == status, column]
+            row[f"{status}_mean"] = float(values.mean())
+            row[f"{status}_median"] = float(values.median())
+            row[f"{status}_pct_missing"] = float(100 * values.isna().mean())
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def missing_price_comparison(raw: pd.DataFrame) -> dict[str, pd.DataFrame]:
+    """Compare listings with and without a valid price."""
+    df = _price_status_frame(raw)
+    return {
+        "missing_price_by_borough": _category_comparison(df, BOROUGH),
+        "missing_price_by_room_type": _category_comparison(df, ROOM_TYPE),
+        "missing_price_numeric": _numeric_comparison(df),
+    }
+
+
+def write_tables(tables: dict[str, pd.DataFrame], output_dir: str | Path) -> None:
+    """Write each table to ``<output_dir>/<name>.csv`` rounded to cents."""
+    out = Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    for name, table in tables.items():
+        table.round(2).to_csv(out / f"{name}.csv", index=False)
