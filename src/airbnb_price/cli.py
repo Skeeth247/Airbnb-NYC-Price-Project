@@ -3,7 +3,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import pandas as pd
-from .data import prepare
+from .analysis import error_breakdowns, missing_price_comparison, write_tables
+from .data import prepare, read_listings
 from .validation import evaluate
 
 
@@ -17,9 +18,13 @@ def main() -> None:
 
     out = Path(args.output_dir)
     frame, _ = prepare(args.listings, out)
-    detail, summary = evaluate(frame, folds=args.folds, random_state=args.random_state)
+    detail, summary, predictions = evaluate(frame, folds=args.folds, random_state=args.random_state)
     detail.to_csv(out / "fold_metrics.csv", index=False)
     summary.to_csv(out / "model_summary.csv", index=False)
+
+    # Error breakdowns (primary all-prices run) and priced vs unpriced listings.
+    write_tables(error_breakdowns(predictions), out)
+    write_tables(missing_price_comparison(read_listings(args.listings)), out)
     print(summary.to_string(index=False))
     print(f"\nWrote outputs to {out.resolve()}")
 

@@ -1,0 +1,83 @@
+"""Unit tests for the error breakdowns and the priced vs unpriced comparison."""
+import numpy as np
+import pandas as pd
+import pytest
+
+from airbnb_price.analysis import error_breakdowns, missing_price_comparison, write_tables
+
+
+@pytest.fixture
+def toy_predictions() -> pd.DataFrame:
+    """Hand-made predictions: errors are easy to check by hand."""
+    return pd.DataFrame(
+        {
+            "listing_row": [0, 1, 2, 3],
+            "fold": [1, 1, 2, 2],
+            "neighbourhood_group_cleansed": ["Manhattan", "Manhattan", "Queens", "Queens"],
+            "neighbourhood_cleansed": ["SoHo", "SoHo", "Astoria", "Astoria"],
+            "room_type": ["Entire home/apt", "Private room", "Private room", "Private room"],
+            "model": ["random_forest"] * 4,
+            "actual_usd": [300.0, 100.0, 80.0, 120.0],
+            "predicted_usd": [200.0, 140.0, 100.0, 100.0],
+        }
+    ).assign(
+        error_usd=lambda d: d["predicted_usd"] - d["actual_usd"],
+        abs_error_usd=lambda d: (d["predicted_usd"] - d["actual_usd"]).abs(),
+    )
+
+
+def test_borough_errors_match_hand_calculation(toy_predictions):
+    table = error_breakdowns(toy_predictions)["errors_by_borough"].set_index("neighbourhood_group_cleansed")
+    # Manhattan errors: -100, +40 -> MAE 70, mean error -30, RMSE sqrt((10000+1600)/2).
+    assert table.loc["Manhattan", "n_listings"] == 2
+    assert table.loc["Manhattan", "mae_usd"] == pytest.approx(70.0)
+    assert table.loc["Manhattan", "mean_error_usd"] == pytest.approx(-30.0)
+    assert table.loc["Manhattan", "rmse_usd"] == pytest.approx(np.sqrt(5800.0))
+    assert table.loc["Manhattan", "median_price_usd"] == pytest.approx(200.0)
+    assert table.loc["Manhattan", "mae_pct_of_median_price"] == pytest.approx(35.0)
+    # Queens errors: +20, -20 -> MAE 20, no bias.
+    assert table.loc["Queens", "mae_usd"] == pytest.approx(20.0)
+    assert table.loc["Queens", "mean_error_usd"] == pytest.approx(0.0)
+
+
+def test_room_type_and_neighborhood_tables(toy_predictions):
+    tables = error_breakdowns(toy_predictions)
+    rooms = tables["errors_by_room_type"].set_index("room_type")
+    assert rooms.loc["Private room", "n_listings"] == 3
+    assert rooms.loc["Private room", "mae_usd"] == pytest.approx((40 + 20 + 20) / 3)
+    hoods = tables["errors_by_neighborhood"].set_index("neighbourhood_cleansed")
+    assert hoods.loc["SoHo", "heldout_fold"] == 1
+    assert hoods.loc["Astoria", "heldout_fold"] == 2
+
+
+def test_group_counts_add_up_to_all_listings(toy_predictions):
+    for table in error_breakdowns(toy_predictions).values():
+        assert table["n_listings"].sum() == len(toy_predictions)
+
+
+def test_missing_price_counts_and_shares(tiny_raw):
+    tables = missing_price_comparison(tiny_raw)
+    boroughs = tables["missing_price_by_borough"].set_index("neighbourhood_group_cleansed")
+    # After removing the duplicate ID: 5 listings, 3 priced (1, 2, 5) and 2 not (3 blank, 4 zero).
+    assert boroughs["n_total"].sum() == 5
+    assert boroughs["n_with_price"].sum() == 3
+    assert boroughs["n_without_price"].sum() == 2
+    assert boroughs.loc["Queens", "pct_without_price"] == pytest.approx(100.0)
+    assert boroughs.loc["Brooklyn", "pct_without_price"] == pytest.approx(0.0)
+    assert boroughs["pct_of_priced_listings"].sum() == pytest.approx(100.0)
+    assert boroughs["pct_of_unpriced_listings"].sum() == pytest.approx(100.0)
+
+
+def test_missing_price_numeric_comparison(tiny_raw):
+    numeric = missing_price_comparison(tiny_raw)["missing_price_numeric"].set_index("variable")
+    # Priced listings 1, 2, 5 accommodate 2, 4, 2; unpriced 3, 4 accommodate 1, 1.
+    assert numeric.loc["accommodates", "with_price_mean"] == pytest.approx(8 / 3)
+    assert numeric.loc["accommodates", "without_price_mean"] == pytest.approx(1.0)
+    assert numeric.loc["availability_365", "kind"] == "activity_descriptive_only"
+    assert numeric.loc["accommodates", "kind"] == "model_feature"
+
+
+def test_write_tables_creates_csv_files(tmp_path, toy_predictions):
+    write_tables(error_breakdowns(toy_predictions), tmp_path)
+    for name in ["errors_by_borough", "errors_by_room_type", "errors_by_neighborhood"]:
+        assert (tmp_path / f"{name}.csv").exists()

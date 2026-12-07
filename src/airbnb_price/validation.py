@@ -48,12 +48,24 @@ def _add_metric_rows(
         )
 
 
+# Listing descriptors kept beside out-of-fold predictions for error breakdowns.
+PREDICTION_ID_COLUMNS = [
+    "neighbourhood_group_cleansed",
+    "neighbourhood_cleansed",
+    "room_type",
+]
+
+
 def evaluate(
     frame: pd.DataFrame,
     folds: int = 5,
     random_state: int = 439,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Evaluate models with geographic holdouts and train-fold price capping."""
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Evaluate models with geographic holdouts and train-fold price capping.
+
+    Returns fold metrics, summary metrics, and one row per listing and model
+    with its out-of-fold prediction from the primary all-prices run.
+    """
     required = [
         TARGET,
         "neighbourhood_cleansed",
@@ -76,6 +88,7 @@ def evaluate(
 
     splitter = GroupKFold(n_splits=number_of_splits)
     rows: list[dict] = []
+    prediction_parts: list[pd.DataFrame] = []
     factories = model_factories(random_state)
 
     for fold, (train_idx, test_idx) in enumerate(
@@ -116,6 +129,17 @@ def evaluate(
             test_idx=test_idx,
             scenario="primary_all_prices",
         )
+
+        # Keep each held-out listing's primary prediction for error analysis.
+        descriptors = test[PREDICTION_ID_COLUMNS].reset_index(drop=True)
+        for model_name, y_pred in primary_predictions.items():
+            part = descriptors.copy()
+            part.insert(0, "listing_row", test_idx)
+            part.insert(1, "fold", fold)
+            part["model"] = model_name
+            part["actual_usd"] = y_test
+            part["predicted_usd"] = np.asarray(y_pred, dtype=float)
+            prediction_parts.append(part)
 
         # Sensitivity run: calculate the 99th-percentile cap from training
         # prices only, then apply that same cap to training and test targets.
@@ -184,4 +208,10 @@ def evaluate(
         .reset_index(drop=True)
     )
 
-    return detail, summary
+    predictions = pd.concat(prediction_parts, ignore_index=True)
+    predictions["error_usd"] = (
+        predictions["predicted_usd"] - predictions["actual_usd"]
+    )
+    predictions["abs_error_usd"] = predictions["error_usd"].abs()
+
+    return detail, summary, predictions
