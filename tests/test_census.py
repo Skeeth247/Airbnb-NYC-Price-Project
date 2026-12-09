@@ -260,3 +260,82 @@ def test_real_boundary_and_shift_results():
     assert shift["pct_listings_changed_tract"].mean() == pytest.approx(28.2, abs=0.1)
     assert shift["pct_listings_changed_tract"].between(27, 29.5).all()
     assert shift["median_income_change_if_changed_pct"].mean() == pytest.approx(24.3, abs=0.5)
+
+
+# ---------------------------------------------------------------------------
+# Buffer-averaged features (150 m circle around each listing)
+# ---------------------------------------------------------------------------
+
+def _context(income=(100000.0, 150000.0), rent=(2000.0, 2600.0), population=(4000.0, 1000.0)):
+    return pd.DataFrame({
+        "GEOID": ["36061000100", "36061000200"],
+        "tract_median_income": list(income),
+        "tract_median_rent": list(rent),
+        "tract_population": list(population),
+        "tract_pop_density_per_km2": [4000 / 2.0, 1000 / 0.5],
+    })
+
+
+def test_buffer_inside_one_tract_equals_that_tract(two_tracts):
+    from airbnb_price.census import METRIC_CRS, buffer_averages
+
+    # Centre of tract 1: the 150 m circle lies entirely inside it.
+    out = buffer_averages([40.705], [-74.005], two_tracts, _context())
+    assert out.loc[0, "buffer_median_income"] == pytest.approx(100000)
+    assert out.loc[0, "buffer_median_rent"] == pytest.approx(2000)
+    assert out.loc[0, "buffer_pop_density_per_km2"] == pytest.approx(2000)
+    # Residents in the circle = tract population x circle's share of the tract's area.
+    tract_area = two_tracts.to_crs(METRIC_CRS).geometry.area.iloc[0]
+    circle_area = np.pi * 150**2
+    assert out.loc[0, "buffer_population"] == pytest.approx(4000 * circle_area / tract_area, rel=0.01)
+
+
+def test_buffer_on_shared_edge_averages_both_tracts(two_tracts):
+    from airbnb_price.census import buffer_averages
+
+    # On the boundary between the tracts: about half the circle in each.
+    out = buffer_averages([40.705], [-74.00], two_tracts, _context())
+    assert out.loc[0, "buffer_median_income"] == pytest.approx(125000, rel=0.01)
+    assert out.loc[0, "buffer_median_rent"] == pytest.approx(2300, rel=0.01)
+
+
+def test_buffer_skips_tracts_without_estimate_and_keeps_order(two_tracts):
+    from airbnb_price.census import BUFFER_FEATURES, buffer_averages
+
+    context = _context(income=(100000.0, np.nan))
+    #                   on the edge,  far away,  centre of tract 2
+    out = buffer_averages([40.705, 40.80, 40.705], [-74.00, -74.005, -73.995], two_tracts, context)
+    assert len(out) == 3
+    # Tract 2 has no income, so the edge listing uses tract 1 alone (weights renormalised).
+    assert out.loc[0, "buffer_median_income"] == pytest.approx(100000)
+    assert out.loc[0, "buffer_median_rent"] == pytest.approx(2300, rel=0.01)
+    assert out.loc[1, BUFFER_FEATURES].isna().all()  # circle touches no tract
+    assert np.isnan(out.loc[2, "buffer_median_income"])
+    assert out.loc[2, "buffer_median_rent"] == pytest.approx(2600)
+
+
+def test_add_buffer_features_keeps_rows(census_dir_two_tracts):
+    from airbnb_price.census import BUFFER_FEATURES, add_buffer_features
+
+    frame = pd.DataFrame({"latitude": [40.705, 40.705], "longitude": [-74.005, -74.00], "x": [1, 2]})
+    out = add_buffer_features(frame, census_dir_two_tracts)
+    assert out["x"].tolist() == [1, 2]
+    assert set(BUFFER_FEATURES) <= set(out.columns)
+    assert out.loc[0, "buffer_median_income"] == pytest.approx(100000)
+
+
+def test_buffer_values_move_less_than_single_tract_under_shift(census_dir_two_tracts):
+    from airbnb_price.census import add_buffer_features, add_census_features, buffer_shift_stability
+
+    # One listing in the middle of tract 1, one right on the shared edge.
+    frame = pd.DataFrame({"latitude": [40.705, 40.705], "longitude": [-74.005, -74.0002]})
+    census_frame, _ = add_census_features(frame, census_dir_two_tracts)
+    result = buffer_shift_stability(add_buffer_features(census_frame, census_dir_two_tracts),
+                                    census_dir_two_tracts, repetitions=10, seed=1)
+    assert len(result) == 10
+    means = result.mean()
+    # The edge listing flips tract about half the time (a 50% income jump);
+    # its buffer average shifts gradually instead (about half as much here).
+    assert means["single_tract_mean_abs_income_change_pct"] > 5
+    assert means["buffer_mean_abs_income_change_pct"] < 0.75 * means["single_tract_mean_abs_income_change_pct"]
+    assert means["buffer_mean_abs_rent_change_pct"] < 0.75 * means["single_tract_mean_abs_rent_change_pct"]

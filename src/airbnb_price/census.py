@@ -288,11 +288,7 @@ def shift_sensitivity(
     rng = np.random.default_rng(seed)
     rows = []
     for repetition in range(1, repetitions + 1):
-        radius = max_shift_m * np.sqrt(rng.uniform(0, 1, len(base)))
-        angle = rng.uniform(0, 2 * np.pi, len(base))
-        moved = gpd.GeoSeries(
-            gpd.points_from_xy(points.x + radius * np.cos(angle), points.y + radius * np.sin(angle)), crs=METRIC_CRS
-        ).to_crs("EPSG:4326")
+        moved = _random_shift(points, rng, max_shift_m)
         matched = match_listings_to_tracts(pd.Series(moved.y), pd.Series(moved.x), tracts)
         changed = (matched["GEOID"] != base["tract_geoid"]).fillna(True).to_numpy()
         income = context["tract_median_income"].reindex(matched["GEOID"]).to_numpy(dtype=float)
@@ -310,6 +306,142 @@ def shift_sensitivity(
                 "pct_listings_unmatched_after_shift": 100 * float((matched["tract_match"] == "unmatched").mean()),
             }
         )
+    return pd.DataFrame(rows)
+
+
+def _random_shift(points, rng: np.random.Generator, max_shift_m: float):
+    """Move each metric point to a random spot within ``max_shift_m`` (uniform by area); returns WGS84."""
+    import geopandas as gpd
+
+    radius = max_shift_m * np.sqrt(rng.uniform(0, 1, len(points)))
+    angle = rng.uniform(0, 2 * np.pi, len(points))
+    return gpd.GeoSeries(
+        gpd.points_from_xy(points.x + radius * np.cos(angle), points.y + radius * np.sin(angle)), crs=METRIC_CRS
+    ).to_crs("EPSG:4326")
+
+
+# ---------------------------------------------------------------------------
+# Buffer-averaged features: smoothing over the location shift
+# ---------------------------------------------------------------------------
+
+BUFFER_RADIUS_M = 150.0
+BUFFER_FEATURES = [
+    "buffer_median_income",
+    "buffer_median_rent",
+    "buffer_population",
+    "buffer_pop_density_per_km2",
+]
+
+
+def buffer_averages(latitude, longitude, tracts, context: pd.DataFrame, radius_m: float = BUFFER_RADIUS_M) -> pd.DataFrame:
+    """Census values for the circle of ``radius_m`` around each listing, in input order.
+
+    Because Inside Airbnb moves each point by up to ~150 m, the listing could
+    be anywhere in that circle. Instead of the single tract under the point,
+    each tract overlapping the circle contributes in proportion to its share
+    of the circle's area:
+
+    * income, rent and density: overlap-area-weighted mean over tracts that
+      have a value (tracts without an estimate are left out and the weights
+      renormalised);
+    * population: estimated residents inside the circle, assuming people are
+      spread evenly within each tract (tract population x share of the tract
+      that falls in the circle).
+
+    Rows whose circle touches no tract get NaN.
+    """
+    import geopandas as gpd
+
+    lat = np.asarray(latitude, dtype=float)
+    lon = np.asarray(longitude, dtype=float)
+    circles = gpd.GeoDataFrame(
+        {"row": np.arange(len(lat))}, geometry=gpd.points_from_xy(lon, lat), crs="EPSG:4326"
+    ).to_crs(METRIC_CRS)
+    circles = circles[circles.geometry.is_valid & ~circles.geometry.is_empty]
+    circles["geometry"] = circles.geometry.buffer(radius_m)
+
+    shapes = tracts[["GEOID", "geometry"]].to_crs(METRIC_CRS)
+    shapes = shapes.assign(GEOID=shapes["GEOID"].astype("string"), tract_area_m2=shapes.geometry.area)
+    values = context.assign(GEOID=context["GEOID"].astype("string"))[
+        ["GEOID", "tract_median_income", "tract_median_rent", "tract_population", "tract_pop_density_per_km2"]
+    ]
+    shapes = shapes.merge(values, on="GEOID", how="left")
+
+    pieces = gpd.overlay(circles, shapes, how="intersection", keep_geom_type=True)
+    pieces["overlap_m2"] = pieces.geometry.area
+    pieces = pd.DataFrame(pieces.drop(columns="geometry"))
+
+    out = pd.DataFrame(index=pd.RangeIndex(len(lat)), columns=BUFFER_FEATURES, dtype=float)
+    for source, target in [
+        ("tract_median_income", "buffer_median_income"),
+        ("tract_median_rent", "buffer_median_rent"),
+        ("tract_pop_density_per_km2", "buffer_pop_density_per_km2"),
+    ]:
+        known = pieces[pieces[source].notna()]
+        weighted = (known[source] * known["overlap_m2"]).groupby(known["row"]).sum()
+        weight = known.groupby("row")["overlap_m2"].sum()
+        out.loc[weighted.index, target] = (weighted / weight).to_numpy()
+    known = pieces[pieces["tract_population"].notna()]
+    residents = (known["tract_population"] * known["overlap_m2"] / known["tract_area_m2"]).groupby(known["row"]).sum()
+    out.loc[residents.index, "buffer_population"] = residents.to_numpy()
+    return out
+
+
+def add_buffer_features(census_frame: pd.DataFrame, census_dir: str | Path, radius_m: float = BUFFER_RADIUS_M) -> pd.DataFrame:
+    """Return ``census_frame`` with the buffer-averaged columns added; rows and order unchanged."""
+    tracts = load_tracts(census_dir)
+    context = tract_context(load_acs(census_dir), tracts)
+    out = census_frame.reset_index(drop=True).copy()
+    buffered = buffer_averages(out["latitude"], out["longitude"], tracts, context, radius_m)
+    for column in BUFFER_FEATURES:
+        out[column] = buffered[column].to_numpy()
+    return out
+
+
+def buffer_shift_stability(
+    buffer_frame: pd.DataFrame,
+    census_dir: str | Path,
+    repetitions: int = 20,
+    max_shift_m: float = 150.0,
+    radius_m: float = BUFFER_RADIUS_M,
+    seed: int = 439,
+) -> pd.DataFrame:
+    """Do buffer averages move less than single-tract values when points are shifted?
+
+    Each repetition shifts every listing within ``max_shift_m`` (as in
+    ``shift_sensitivity``), recomputes both the single-tract value and the
+    buffer average, and reports the mean absolute percent change in income
+    and rent across all listings for each method. One row per repetition.
+    """
+    import geopandas as gpd
+
+    tracts = load_tracts(census_dir)
+    context = tract_context(load_acs(census_dir), tracts)
+    by_geoid = context.set_index("GEOID")
+    base = buffer_frame.reset_index(drop=True)
+    points = gpd.GeoSeries(
+        gpd.points_from_xy(base["longitude"].astype(float), base["latitude"].astype(float)), crs="EPSG:4326"
+    ).to_crs(METRIC_CRS)
+
+    def mean_abs_pct_change(before: np.ndarray, after: np.ndarray) -> float:
+        valid = np.isfinite(before) & np.isfinite(after) & (before > 0)
+        return float(np.mean(100 * np.abs(after[valid] - before[valid]) / before[valid]))
+
+    rng = np.random.default_rng(seed)
+    rows = []
+    for repetition in range(1, repetitions + 1):
+        moved = _random_shift(points, rng, max_shift_m)
+        matched = match_listings_to_tracts(pd.Series(moved.y), pd.Series(moved.x), tracts)
+        buffered = buffer_averages(moved.y, moved.x, tracts, context, radius_m)
+        row = {"repetition": repetition}
+        for measure in ["income", "rent"]:
+            tract_before = base[f"tract_median_{measure}"].to_numpy(dtype=float)
+            tract_after = by_geoid[f"tract_median_{measure}"].reindex(matched["GEOID"]).to_numpy(dtype=float)
+            buffer_before = base[f"buffer_median_{measure}"].to_numpy(dtype=float)
+            buffer_after = buffered[f"buffer_median_{measure}"].to_numpy(dtype=float)
+            row[f"single_tract_mean_abs_{measure}_change_pct"] = mean_abs_pct_change(tract_before, tract_after)
+            row[f"buffer_mean_abs_{measure}_change_pct"] = mean_abs_pct_change(buffer_before, buffer_after)
+        rows.append(row)
     return pd.DataFrame(rows)
 
 

@@ -195,6 +195,26 @@ def census_comparison(listing_only: pd.DataFrame, with_census: pd.DataFrame) -> 
     return table.sort_values(keys).reset_index(drop=True)
 
 
+def census_method_comparison(
+    listing_only: pd.DataFrame, single_tract: pd.DataFrame, buffer: pd.DataFrame
+) -> pd.DataFrame:
+    """MAE and RMSE for three runs on identical folds: no census, single tract, 150 m buffer.
+
+    Negative ``*_change_vs_single_tract_usd`` means the buffer version beat
+    the single-tract version.
+    """
+    keys = ["evaluation_scenario", "model"]
+    table = listing_only[keys].copy()
+    for name, run in [("listing_only", listing_only), ("single_tract", single_tract), ("buffer", buffer)]:
+        renamed = run[keys + ["mean_mae_usd", "mean_rmse_usd"]].rename(
+            columns={"mean_mae_usd": f"mae_usd_{name}", "mean_rmse_usd": f"rmse_usd_{name}"}
+        )
+        table = table.merge(renamed, on=keys, how="left", validate="one_to_one")
+    for metric in ["mae", "rmse"]:
+        table[f"{metric}_buffer_change_vs_single_tract_usd"] = table[f"{metric}_usd_buffer"] - table[f"{metric}_usd_single_tract"]
+    return table.sort_values(keys).reset_index(drop=True)
+
+
 def write_tables(tables: dict[str, pd.DataFrame], output_dir: str | Path) -> None:
     """Write each table to ``<output_dir>/<name>.csv`` rounded to cents."""
     out = Path(output_dir)
