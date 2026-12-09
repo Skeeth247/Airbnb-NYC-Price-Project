@@ -9,6 +9,8 @@ from .analysis import (
     model_comparison_intervals, permutation_importance_by_fold, write_tables,
 )
 from .data import prepare, read_listings
+from .explore import correlation_study
+from .features import NUMERIC_FEATURES
 from .figures import make_figures
 from .validation import evaluate
 
@@ -45,6 +47,8 @@ def run_census(
     if not ((census_dir / ACS_CACHE).exists() and (census_dir / TRACTS_CACHE).exists()):
         download_census(census_dir)
     census_frame, match = add_census_features(frame, census_dir)
+    # Correlation study with the census features (replaces the listing-only version).
+    write_tables(correlation_study(census_frame, NUMERIC_FEATURES + CENSUS_FEATURES), out)
 
     # Verification: sensitivity to Inside Airbnb's ~150 m location shift, and
     # a random sample to check by hand against the Census Bureau geocoder.
@@ -118,6 +122,9 @@ def main() -> None:
     write_tables(error_breakdowns(predictions), out)
     write_tables(error_by_price_quintile(predictions), out)
     write_tables(missing_price_comparison(read_listings(args.listings)), out)
+
+    # Correlation study (EDA); the census step adds census features to it.
+    write_tables(correlation_study(frame), out)
 
     # Feature importance: what the random forest relies on in held-out neighborhoods.
     importance_detail, importance = permutation_importance_by_fold(
