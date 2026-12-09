@@ -131,3 +131,118 @@ def test_census_method_comparison_lines_up_three_runs():
     assert rf["mae_buffer_change_vs_single_tract_usd"] == pytest.approx(-3.0)
     assert rf["rmse_buffer_change_vs_single_tract_usd"] == pytest.approx(-9.0)
     assert table.loc["city_median_baseline", "mae_buffer_change_vs_single_tract_usd"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Permutation feature importance
+# ---------------------------------------------------------------------------
+
+def test_permutation_importance_ranks_the_true_price_driver_first(synthetic_frame):
+    from airbnb_price.analysis import permutation_importance_by_fold
+    from airbnb_price.features import FEATURES
+
+    detail, summary = permutation_importance_by_fold(synthetic_frame, folds=5, random_state=0, n_repeats=3)
+    assert len(detail) == 5 * len(FEATURES)  # one row per fold and feature
+    assert set(summary["feature"]) == set(FEATURES)
+    assert summary["rank"].tolist() == list(range(1, len(FEATURES) + 1))
+    # Synthetic price = 50 + 40 * accommodates (+100 in Manhattan): guest count
+    # (or its near-copies beds/room type) must dominate, and noise columns
+    # such as the amenity count must matter far less.
+    top = summary.iloc[0]["feature"]
+    assert top in {"accommodates", "beds", "bedrooms", "room_type"}
+    by = summary.set_index("feature")["mean_mae_increase_usd"]
+    assert by["amenities_count"] < 0.2 * by[top]
+
+
+def test_permutation_importance_includes_extra_features(synthetic_frame):
+    from airbnb_price.analysis import permutation_importance_by_fold
+
+    frame = synthetic_frame.assign(z=np.random.default_rng(0).normal(size=len(synthetic_frame)))
+    _, summary = permutation_importance_by_fold(frame, folds=5, random_state=0, extra_numeric_features=["z"], n_repeats=2)
+    assert "z" in set(summary["feature"])
+
+
+# ---------------------------------------------------------------------------
+# Paired neighborhood bootstrap
+# ---------------------------------------------------------------------------
+
+def test_bootstrap_difference_matches_hand_calculation_and_is_paired():
+    from airbnb_price.analysis import cluster_bootstrap_mae_difference
+
+    a = np.array([10.0, 20.0, 30.0, 40.0])
+    b = a + 5.0  # B is worse by exactly $5 on every listing
+    result = cluster_bootstrap_mae_difference(a, b, ["x", "x", "y", "y"], n_boot=500, seed=0)
+    assert result["mae_a_usd"] == pytest.approx(25.0)
+    assert result["mae_b_usd"] == pytest.approx(30.0)
+    assert result["difference_usd"] == pytest.approx(-5.0)
+    # Pairing: a constant difference gives a zero-width interval.
+    assert result["ci_low_usd"] == pytest.approx(-5.0)
+    assert result["ci_high_usd"] == pytest.approx(-5.0)
+    assert result["pct_resamples_a_better"] == 100.0
+    assert result["n_neighborhoods"] == 2
+
+
+def test_bootstrap_interval_covers_zero_when_models_are_noise_apart():
+    from airbnb_price.analysis import cluster_bootstrap_mae_difference
+
+    rng = np.random.default_rng(1)
+    clusters = np.repeat(np.arange(40), 25)
+    a = rng.exponential(100, 1000)
+    b = rng.exponential(100, 1000)
+    result = cluster_bootstrap_mae_difference(a, b, clusters, n_boot=1000, seed=0)
+    assert result["ci_low_usd"] < 0 < result["ci_high_usd"]
+
+
+def test_model_comparison_intervals_skips_missing_runs(toy_predictions):
+    from airbnb_price.analysis import model_comparison_intervals
+
+    baseline = toy_predictions.assign(
+        model="city_median_baseline", predicted_usd=150.0
+    ).assign(abs_error_usd=lambda d: (d["predicted_usd"] - d["actual_usd"]).abs())
+    runs = {"listing_only": pd.concat([toy_predictions, baseline], ignore_index=True)}
+    table = model_comparison_intervals(runs, n_boot=200, seed=0)
+    # Only the listing-only comparison whose models both exist is reported.
+    assert len(table) == 1
+    row = table.iloc[0]
+    assert (row["model_a"], row["model_b"]) == ("random_forest", "city_median_baseline")
+    # Hand check: RF abs errors 100, 40, 20, 20 -> 45; baseline 150, 50, 70, 30 -> 75.
+    assert row["difference_usd"] == pytest.approx(-30.0)
+
+
+# ---------------------------------------------------------------------------
+# Bias check by price quintile
+# ---------------------------------------------------------------------------
+
+def test_quintile_bias_matches_hand_calculation():
+    from airbnb_price.analysis import error_by_price_quintile
+
+    actual = np.arange(1, 11, dtype=float) * 100  # $100 ... $1,000
+    predicted = np.full(10, 550.0)  # a model that always predicts the mean
+    preds = pd.DataFrame({"model": "flat", "actual_usd": actual, "predicted_usd": predicted})
+    preds["error_usd"] = preds["predicted_usd"] - preds["actual_usd"]
+    preds["abs_error_usd"] = preds["error_usd"].abs()
+
+    table = error_by_price_quintile(preds)["errors_by_actual_price_quintile"].set_index("price_quintile")
+    assert table["n_listings"].tolist() == [2] * 5
+    # Cheapest fifth ($100, $200): overpriced by 450 and 350 -> +400 on average.
+    assert table.loc[1, "mean_error_usd"] == pytest.approx(400.0)
+    # Most expensive fifth ($900, $1,000): underpriced by 400 on average, every time.
+    assert table.loc[5, "mean_error_usd"] == pytest.approx(-400.0)
+    assert table.loc[5, "pct_underpredicted"] == 100.0
+    assert table.loc[5, "bin_min_usd"] == 900.0 and table.loc[5, "bin_max_usd"] == 1000.0
+
+
+def test_predicted_quintiles_show_a_calibrated_model_has_no_bias():
+    from airbnb_price.analysis import error_by_price_quintile
+
+    rng = np.random.default_rng(0)
+    predicted = rng.uniform(50, 500, 2000)
+    actual = predicted + rng.normal(0, 30, 2000)  # unbiased at every price level
+    preds = pd.DataFrame({"model": "calibrated", "actual_usd": actual, "predicted_usd": predicted})
+    preds["error_usd"] = preds["predicted_usd"] - preds["actual_usd"]
+    preds["abs_error_usd"] = preds["error_usd"].abs()
+    by_pred = error_by_price_quintile(preds)["errors_by_predicted_price_quintile"]
+    assert (by_pred["mean_error_usd"].abs() < 5).all()
+    # Binning by the actual price still shows the regression-to-the-mean pattern.
+    by_actual = error_by_price_quintile(preds)["errors_by_actual_price_quintile"].set_index("price_quintile")
+    assert by_actual.loc[5, "mean_error_usd"] < 0 < by_actual.loc[1, "mean_error_usd"]

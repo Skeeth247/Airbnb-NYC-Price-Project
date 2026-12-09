@@ -4,10 +4,15 @@ import argparse
 import json
 from pathlib import Path
 import pandas as pd
-from .analysis import census_comparison, census_method_comparison, error_breakdowns, missing_price_comparison, write_tables
+from .analysis import (
+    census_comparison, census_method_comparison, error_breakdowns, error_by_price_quintile, missing_price_comparison,
+    model_comparison_intervals, permutation_importance_by_fold, write_tables,
+)
 from .data import prepare, read_listings
+from .explore import correlation_study
+from .features import NUMERIC_FEATURES
 from .figures import make_figures
-from .validation import evaluate
+from .validation import evaluate, tune_random_forest
 
 CENSUS_OUTPUTS = [
     "census_match_summary.json",
@@ -21,11 +26,19 @@ CENSUS_OUTPUTS = [
     "fold_metrics_with_buffer.csv",
     "model_summary_with_buffer.csv",
     "census_method_comparison.csv",
+    "feature_importance_with_buffer.csv",
+    "census_method_comparison.png",
 ]
 
 
-def run_census(frame: pd.DataFrame, summary: pd.DataFrame, census_dir: Path, out: Path, folds: int, random_state: int) -> None:
-    """Listing-plus-census models on the same folds; raises if census data is unavailable."""
+def run_census(
+    frame: pd.DataFrame, summary: pd.DataFrame, census_dir: Path, out: Path, folds: int, random_state: int
+) -> dict[str, pd.DataFrame]:
+    """Listing-plus-census models on the same folds; raises if census data is unavailable.
+
+    Returns the out-of-fold predictions of the single-tract and buffer runs,
+    for the paired bootstrap comparisons.
+    """
     from .census import (
         ACS_CACHE, BUFFER_FEATURES, CENSUS_FEATURES, TRACTS_CACHE, add_buffer_features, add_census_features,
         buffer_shift_stability, download_census, shift_sensitivity, verification_sample,
@@ -34,6 +47,8 @@ def run_census(frame: pd.DataFrame, summary: pd.DataFrame, census_dir: Path, out
     if not ((census_dir / ACS_CACHE).exists() and (census_dir / TRACTS_CACHE).exists()):
         download_census(census_dir)
     census_frame, match = add_census_features(frame, census_dir)
+    # Correlation study with the census features (replaces the listing-only version).
+    write_tables(correlation_study(census_frame, NUMERIC_FEATURES + CENSUS_FEATURES), out)
 
     # Verification: sensitivity to Inside Airbnb's ~150 m location shift, and
     # a random sample to check by hand against the Census Bureau geocoder.
@@ -50,7 +65,7 @@ def run_census(frame: pd.DataFrame, summary: pd.DataFrame, census_dir: Path, out
         f"a random 150 m shift changes the tract for {match['shift_test_mean_pct_listings_changed_tract']}%"
     )
 
-    detail_c, summary_c, _ = evaluate(
+    detail_c, summary_c, predictions_c = evaluate(
         census_frame, folds=folds, random_state=random_state, extra_numeric_features=CENSUS_FEATURES
     )
     detail_c.to_csv(out / "fold_metrics_with_census.csv", index=False)
@@ -65,11 +80,15 @@ def run_census(frame: pd.DataFrame, summary: pd.DataFrame, census_dir: Path, out
     buffer_frame = add_buffer_features(census_frame, census_dir)
     stability = buffer_shift_stability(buffer_frame, census_dir, seed=random_state)
     stability.round(2).to_csv(out / "buffer_shift_stability.csv", index=False)
-    detail_b, summary_b, _ = evaluate(
+    detail_b, summary_b, predictions_b = evaluate(
         buffer_frame, folds=folds, random_state=random_state, extra_numeric_features=BUFFER_FEATURES
     )
     detail_b.to_csv(out / "fold_metrics_with_buffer.csv", index=False)
     summary_b.to_csv(out / "model_summary_with_buffer.csv", index=False)
+    _, importance_b = permutation_importance_by_fold(
+        buffer_frame, folds=folds, random_state=random_state, extra_numeric_features=BUFFER_FEATURES
+    )
+    write_tables({"feature_importance_with_buffer": importance_b}, out)
     methods = census_method_comparison(summary, summary_c, summary_b)
     write_tables({"census_method_comparison": methods}, out)
     means = stability.drop(columns="repetition").mean()
@@ -79,6 +98,7 @@ def run_census(frame: pd.DataFrame, summary: pd.DataFrame, census_dir: Path, out
     )
     shown = methods[methods["evaluation_scenario"] == "primary_all_prices"]
     print(shown[["model", "mae_usd_listing_only", "mae_usd_single_tract", "mae_usd_buffer"]].round(2).to_string(index=False))
+    return {"single_tract": predictions_c, "buffer": predictions_b}
 
 
 def main() -> None:
@@ -87,6 +107,7 @@ def main() -> None:
     parser.add_argument("--output-dir", default="outputs", help="Where summaries, tables and figures are written")
     parser.add_argument("--census-dir", default="data/raw/census", help="ACS and TIGER files (downloaded if missing)")
     parser.add_argument("--skip-census", action="store_true", help="Run the listing-only analysis without census data")
+    parser.add_argument("--tune", action="store_true", help="Also score a small random forest grid (adds a few minutes)")
     parser.add_argument("--folds", type=int, default=5)
     parser.add_argument("--random-state", type=int, default=439)
     args = parser.parse_args()
@@ -100,8 +121,21 @@ def main() -> None:
 
     # Error breakdowns (primary all-prices run) and priced vs unpriced listings.
     write_tables(error_breakdowns(predictions), out)
+    write_tables(error_by_price_quintile(predictions), out)
     write_tables(missing_price_comparison(read_listings(args.listings)), out)
 
+    # Correlation study (EDA); the census step adds census features to it.
+    write_tables(correlation_study(frame), out)
+
+    # Feature importance: what the random forest relies on in held-out neighborhoods.
+    importance_detail, importance = permutation_importance_by_fold(
+        frame, folds=args.folds, random_state=args.random_state
+    )
+    write_tables({"feature_importance": importance, "feature_importance_by_fold": importance_detail}, out)
+    print("\nRandom forest permutation importance (MAE increase in USD, held-out folds):")
+    print(importance[["rank", "feature", "mean_mae_increase_usd", "sd_across_folds_usd"]].round(2).to_string(index=False))
+
+    runs = {"listing_only": predictions}
     # Census results from an earlier run must not outlive a run that skips them.
     for name in CENSUS_OUTPUTS:
         (out / name).unlink(missing_ok=True)
@@ -109,9 +143,22 @@ def main() -> None:
         print("\nCensus step skipped (--skip-census): listing-only results only.")
     else:
         try:
-            run_census(frame, summary, Path(args.census_dir), out, args.folds, args.random_state)
+            runs.update(run_census(frame, summary, Path(args.census_dir), out, args.folds, args.random_state))
         except Exception as error:  # fallback plan: keep the listing-only results
             print(f"\nCensus step failed, continuing with listing-only results: {error}")
+
+    # Uncertainty: are the differences between models and feature sets real?
+    intervals = model_comparison_intervals(runs, seed=args.random_state)
+    write_tables({"model_comparison_ci": intervals}, out)
+    print("\nMAE difference A - B with 95% neighborhood-bootstrap CI (USD):")
+    print(intervals[["run_a", "model_a", "run_b", "model_b", "difference_usd", "ci_low_usd", "ci_high_usd"]].round(2).to_string(index=False))
+
+    (out / "rf_tuning.csv").unlink(missing_ok=True)
+    if args.tune:
+        tuning = tune_random_forest(frame, folds=args.folds, random_state=args.random_state)
+        write_tables({"rf_tuning": tuning}, out)
+        print("\nRandom forest settings on the same folds (all prices):")
+        print(tuning.round(2).to_string(index=False))
 
     for path in make_figures(out):
         print(f"Figure: {path}")

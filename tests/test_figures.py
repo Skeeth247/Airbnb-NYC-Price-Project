@@ -4,8 +4,11 @@ import pytest
 
 from airbnb_price.figures import (
     make_figures,
+    plot_bias_by_quintile,
     plot_census_comparison,
+    plot_census_methods,
     plot_errors_by_group,
+    plot_feature_importance,
     plot_missing_price,
     plot_neighborhood_errors,
 )
@@ -105,3 +108,52 @@ def test_make_figures_uses_whatever_tables_exist(tmp_path, tables):
 
 def test_make_figures_with_no_tables_makes_nothing(tmp_path):
     assert make_figures(tmp_path) == []
+
+
+def test_feature_importance_plot_writes_a_png(tmp_path):
+    importance = pd.DataFrame(
+        {
+            "feature": ["accommodates", "latitude", "amenities_count", "neighbourhood_cleansed"],
+            "mean_mae_increase_usd": [40.0, 12.5, 1.0, -0.2],
+            "sd_across_folds_usd": [5.0, 3.0, 0.5, 0.1],
+        }
+    )
+    assert _is_png(plot_feature_importance(importance, tmp_path / "fi.png"))
+
+
+def test_bias_plot_writes_a_png(tmp_path):
+    rows = []
+    for model in ["random_forest", "neighborhood_median_fallback"]:
+        for q in range(1, 6):
+            rows.append({"model": model, "price_quintile": q, "bin_min_usd": 50.0 * q, "bin_max_usd": 50.0 * q + 49,
+                         "mean_error_usd": 60.0 - 30 * q})
+    table = pd.DataFrame(rows)
+    assert _is_png(plot_bias_by_quintile(table, table, tmp_path / "bias.png"))
+
+
+def test_census_methods_plot_writes_a_png(tmp_path):
+    methods = pd.DataFrame(
+        {
+            "evaluation_scenario": ["primary_all_prices"] * 4,
+            "model": ["random_forest", "hist_gradient_boosting", "linear_regression", "city_median_baseline"],
+            "mae_usd_listing_only": [149.8, 155.4, 292.7, 204.9],
+            "mae_usd_single_tract": [152.8, 155.9, 187.3, 204.9],
+            "mae_usd_buffer": [152.4, 153.3, 186.5, 204.9],
+        }
+    )
+    assert _is_png(plot_census_methods(methods, tmp_path / "methods.png"))
+
+
+def test_make_figures_draws_census_methods_when_table_exists(tmp_path):
+    methods = pd.DataFrame(
+        {
+            "evaluation_scenario": ["primary_all_prices"] * 3,
+            "model": ["random_forest", "hist_gradient_boosting", "linear_regression"],
+            "mae_usd_listing_only": [150.0, 155.0, 293.0],
+            "mae_usd_single_tract": [153.0, 156.0, 187.0],
+            "mae_usd_buffer": [152.0, 153.0, 186.0],
+        }
+    )
+    methods.to_csv(tmp_path / "census_method_comparison.csv", index=False)
+    made = {p.name for p in make_figures(tmp_path)}
+    assert made == {"census_method_comparison.png"}

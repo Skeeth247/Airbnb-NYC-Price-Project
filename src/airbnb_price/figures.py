@@ -169,6 +169,155 @@ def plot_census_comparison(comparison: pd.DataFrame, path: str | Path) -> Path:
     return _save(fig, path)
 
 
+FEATURE_LABELS = {
+    "neighbourhood_group_cleansed": "Borough",
+    "neighbourhood_cleansed": "Neighborhood",
+    "room_type": "Room type",
+    "property_type": "Property type",
+    "accommodates": "Guests accommodated",
+    "bedrooms": "Bedrooms",
+    "beds": "Beds",
+    "bathrooms": "Bathrooms",
+    "amenities_count": "Amenity count",
+    "latitude": "Latitude",
+    "longitude": "Longitude",
+    "tract_median_income": "Tract median income",
+    "tract_median_rent": "Tract median rent",
+    "tract_population": "Tract population",
+    "tract_pop_density_per_km2": "Tract population density",
+    "buffer_median_income": "Median income (150 m buffer)",
+    "buffer_median_rent": "Median rent (150 m buffer)",
+    "buffer_population": "Population (150 m buffer)",
+    "buffer_pop_density_per_km2": "Population density (150 m buffer)",
+}
+
+
+def plot_feature_importance(importance: pd.DataFrame, path: str | Path) -> Path:
+    """Permutation importance (MAE increase when a feature is shuffled), with fold spread."""
+    table = importance.sort_values("mean_mae_increase_usd", ascending=False)
+    labels = [FEATURE_LABELS.get(f, f) for f in table["feature"]]
+    fig, ax = plt.subplots(figsize=(8, 0.34 * len(table) + 1.3))
+    y = range(len(table))
+    ax.barh(list(y), table["mean_mae_increase_usd"], color=FOCUS, height=0.65)
+    ax.errorbar(
+        table["mean_mae_increase_usd"], list(y), xerr=table["sd_across_folds_usd"].fillna(0),
+        fmt="none", ecolor=MUTED, elinewidth=1, capsize=2,
+    )
+    spread = table["sd_across_folds_usd"].fillna(0)
+    for i, (value, sd) in enumerate(zip(table["mean_mae_increase_usd"], spread)):
+        ax.text(max(value + sd, 0), i, f"  +${value:,.1f}", va="center", ha="left", fontsize=8, color=TEXT)
+    ax.set_yticks(list(y))
+    ax.set_yticklabels(labels, fontsize=9)
+    ax.invert_yaxis()
+    ax.axvline(0, color=MUTED, linewidth=0.8)
+    _style(ax, "Increase in held-out MAE when the feature is shuffled (USD per night)")
+    ax.set_title(
+        "What the random forest relies on in unseen neighborhoods",
+        loc="left", fontsize=12, color=TEXT, fontweight="bold",
+    )
+    fig.tight_layout()
+    return _save(fig, path)
+
+
+def plot_correlation_heatmap(matrix: pd.DataFrame, path: str | Path) -> Path:
+    """Spearman correlation heatmap; ``log_price`` is the first row and column."""
+    import numpy as np
+
+    table = matrix.set_index("variable")
+    labels = ["Log price" if v == "log_price" else FEATURE_LABELS.get(v, v) for v in table.index]
+    values = table.to_numpy(dtype=float)
+    size = 0.55 * len(labels) + 2.5
+    fig, ax = plt.subplots(figsize=(size + 1.2, size))
+    image = ax.imshow(values, cmap="RdBu_r", vmin=-1, vmax=1)
+    for i in range(len(labels)):
+        for j in range(len(labels)):
+            if np.isfinite(values[i, j]):
+                ax.text(j, i, f"{values[i, j]:.2f}", ha="center", va="center", fontsize=7,
+                        color="white" if abs(values[i, j]) > 0.6 else TEXT)
+    ax.set_xticks(range(len(labels)))
+    ax.set_xticklabels(labels, rotation=45, ha="right", fontsize=8)
+    ax.set_yticks(range(len(labels)))
+    ax.set_yticklabels(labels, fontsize=8)
+    ax.tick_params(length=0)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+    bar = fig.colorbar(image, ax=ax, fraction=0.04, pad=0.02)
+    bar.set_label("Spearman rank correlation", color=MUTED)
+    ax.set_title("Correlation of log price with listing and census features", loc="left",
+                 fontsize=12, color=TEXT, fontweight="bold")
+    fig.tight_layout()
+    return _save(fig, path)
+
+
+def plot_census_methods(methods: pd.DataFrame, path: str | Path) -> Path:
+    """MAE per learned model for three feature sets: listing only, single tract, 150 m buffer."""
+    primary = methods[
+        (methods["evaluation_scenario"] == "primary_all_prices")
+        & methods["model"].isin(["random_forest", "hist_gradient_boosting", "linear_regression"])
+    ].sort_values("mae_usd_listing_only")
+    series = [
+        ("mae_usd_listing_only", NEUTRAL, "Listing features only"),
+        ("mae_usd_single_tract", CONTRAST, "+ census (single tract)"),
+        ("mae_usd_buffer", FOCUS, "+ census (150 m buffer average)"),
+    ]
+    fig, ax = plt.subplots(figsize=(8.5, 3.8))
+    height = 0.26
+    y = list(range(len(primary)))
+    for k, (column, color, label) in enumerate(series):
+        offsets = [i + (k - 1) * height for i in y]
+        ax.barh(offsets, primary[column], height=height, color=color, label=label)
+        for i, value in zip(offsets, primary[column]):
+            ax.text(value, i, f" ${value:,.2f}", va="center", fontsize=7.5, color=TEXT)
+    ax.set_yticks(y)
+    ax.set_yticklabels([MODEL_LABELS[m] for m in primary["model"]])
+    ax.invert_yaxis()
+    _style(ax, "Mean absolute error across the same 5 folds, all prices (USD per night)")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.22), ncol=3, frameon=False, fontsize=8.5)
+    ax.set_title(
+        "Averaging census values over the 150 m privacy circle barely changes error",
+        loc="left", fontsize=12, color=TEXT, fontweight="bold",
+    )
+    fig.tight_layout()
+    return _save(fig, path)
+
+
+def plot_bias_by_quintile(by_actual: pd.DataFrame, by_predicted: pd.DataFrame, path: str | Path) -> Path:
+    """Mean signed error by price quintile: by real price and by predicted price."""
+    models = [("random_forest", FOCUS, "Random forest"), ("neighborhood_median_fallback", NEUTRAL, "Neighborhood median")]
+    fig, axes = plt.subplots(1, 2, figsize=(11, 3.9), sharey=False)
+    for ax, table, title, xlabel in [
+        (axes[0], by_actual, "Binned by actual price", "Actual price quintile"),
+        (axes[1], by_predicted, "Binned by predicted price (calibration)", "Predicted price quintile"),
+    ]:
+        width = 0.38
+        for offset, (model, color, label) in zip([-width / 2, width / 2], models):
+            rows = table[table["model"] == model].sort_values("price_quintile")
+            ax.bar(rows["price_quintile"] + offset, rows["mean_error_usd"], width=width, color=color, label=label)
+            if model == "random_forest":
+                for q, value in zip(rows["price_quintile"], rows["mean_error_usd"]):
+                    ax.text(q + offset, value, f"{value:+,.0f}", ha="center",
+                            va="bottom" if value >= 0 else "top", fontsize=7, color=TEXT)
+        rf = table[table["model"] == "random_forest"].sort_values("price_quintile")
+        ax.set_xticks(list(rf["price_quintile"]))
+        ax.set_xticklabels([f"Q{int(q)}\n${lo:,.0f}-{hi:,.0f}" for q, lo, hi in zip(rf["price_quintile"], rf["bin_min_usd"], rf["bin_max_usd"])], fontsize=7)
+        ax.axhline(0, color=MUTED, linewidth=0.8)
+        ax.set_title(title, loc="left", fontsize=10, color=TEXT)
+        ax.set_xlabel(xlabel, color=MUTED)
+        ax.set_ylabel("Mean predicted - actual (USD)", color=MUTED)
+        ax.grid(axis="y", color=GRID, linewidth=0.8)
+        ax.set_axisbelow(True)
+        for side in ["top", "right"]:
+            ax.spines[side].set_visible(False)
+        ax.tick_params(colors=TEXT, labelsize=8, length=0)
+    axes[0].legend(loc="lower left", frameon=False, fontsize=8)
+    fig.suptitle(
+        "Top-quintile underpricing is mostly regression to the mean: binned by its own prediction, the forest is within $30",
+        x=0.01, ha="left", fontsize=12, color=TEXT, fontweight="bold",
+    )
+    fig.tight_layout()
+    return _save(fig, path)
+
+
 def _save(fig, path: str | Path) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -198,4 +347,16 @@ def make_figures(output_dir: str | Path) -> list[Path]:
     comparison = table("census_comparison")
     if comparison is not None:
         made.append(plot_census_comparison(comparison, out / "census_comparison.png"))
+    correlations = table("correlation_matrix")
+    if correlations is not None:
+        made.append(plot_correlation_heatmap(correlations, out / "correlation_heatmap.png"))
+    methods = table("census_method_comparison")
+    if methods is not None:
+        made.append(plot_census_methods(methods, out / "census_method_comparison.png"))
+    by_actual, by_predicted = table("errors_by_actual_price_quintile"), table("errors_by_predicted_price_quintile")
+    if by_actual is not None and by_predicted is not None:
+        made.append(plot_bias_by_quintile(by_actual, by_predicted, out / "bias_by_price_quintile.png"))
+    importance = table("feature_importance")
+    if importance is not None:
+        made.append(plot_feature_importance(importance, out / "feature_importance.png"))
     return made

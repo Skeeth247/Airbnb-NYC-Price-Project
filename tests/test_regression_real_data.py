@@ -33,6 +33,21 @@ REPORT_MAE = {
 }
 
 
+# Mean RMSE across the same folds (model_summary.csv, scikit-learn 1.9.1).
+# Only the median baselines and linear regression are pinned here: their MAE
+# reproduces to the cent on every machine tried, while the tree models drift
+# by a few cents across platforms. Tree-model RMSE still needs recording from
+# the reference machine before it can be pinned.
+REPORT_RMSE = {
+    ("primary_all_prices", "neighborhood_median_fallback"): 535.56,
+    ("primary_all_prices", "city_median_baseline"): 546.37,
+    ("primary_all_prices", "linear_regression"): 526.41,
+    ("sensitivity_train_p99_capped", "linear_regression"): 245.89,
+    ("sensitivity_train_p99_capped", "neighborhood_median_fallback"): 304.66,
+    ("sensitivity_train_p99_capped", "city_median_baseline"): 320.85,
+}
+
+
 @pytest.fixture(scope="module")
 def raw():
     return read_listings(REAL_LISTINGS)
@@ -64,6 +79,18 @@ CENSUS_MAE = {
 }
 
 
+# Listing + 150 m buffer-averaged census results (census_method_comparison.csv),
+# recorded on 2026-12-09 with scikit-learn 1.9.1 on the same folds.
+BUFFER_MAE = {
+    ("primary_all_prices", "random_forest"): 152.38,
+    ("primary_all_prices", "hist_gradient_boosting"): 153.28,
+    ("primary_all_prices", "linear_regression"): 186.51,
+    ("sensitivity_train_p99_capped", "random_forest"): 122.75,
+    ("sensitivity_train_p99_capped", "hist_gradient_boosting"): 120.72,
+    ("sensitivity_train_p99_capped", "linear_regression"): 140.65,
+}
+
+
 @pytest.mark.skipif(os.environ.get("RUN_SLOW") != "1", reason="slow: set RUN_SLOW=1 to run")
 @pytest.mark.skipif(sklearn.__version__ != "1.9.1", reason="report numbers were produced with scikit-learn 1.9.1")
 def test_full_pipeline_end_to_end(tmp_path, monkeypatch):
@@ -85,6 +112,8 @@ def test_full_pipeline_end_to_end(tmp_path, monkeypatch):
     summary = pd.read_csv(out / "model_summary.csv").set_index(["evaluation_scenario", "model"])
     for key, expected in REPORT_MAE.items():
         assert summary.loc[key, "mean_mae_usd"] == pytest.approx(expected, abs=0.01), key
+    for key, expected in REPORT_RMSE.items():
+        assert summary.loc[key, "mean_rmse_usd"] == pytest.approx(expected, abs=0.01), key
 
     # 2. Error breakdowns are consistent with the overall result (equal-sized folds).
     boroughs = pd.read_csv(out / "errors_by_borough.csv")
@@ -110,6 +139,17 @@ def test_full_pipeline_end_to_end(tmp_path, monkeypatch):
     baselines = comparison.index.get_level_values("model").isin(["city_median_baseline", "neighborhood_median_fallback"])
     assert (comparison.loc[baselines, "mae_change_usd"] == 0).all()
 
-    # 4. Every report figure was produced.
+    # 4. Buffer-averaged census features: model results and location stability.
+    methods = pd.read_csv(out / "census_method_comparison.csv").set_index(["evaluation_scenario", "model"])
+    for key, expected in BUFFER_MAE.items():
+        assert methods.loc[key, "mae_usd_buffer"] == pytest.approx(expected, abs=0.01), key
+    method_baselines = methods.index.get_level_values("model").isin(["city_median_baseline", "neighborhood_median_fallback"])
+    assert (methods.loc[method_baselines, "mae_buffer_change_vs_single_tract_usd"] == 0).all()
+    stability = pd.read_csv(out / "buffer_shift_stability.csv")
+    assert len(stability) == 20
+    assert stability["single_tract_mean_abs_income_change_pct"].mean() == pytest.approx(10.6, abs=0.1)
+    assert stability["buffer_mean_abs_income_change_pct"].mean() == pytest.approx(8.2, abs=0.1)
+
+    # 5. Every report figure was produced.
     for name in ["errors_by_group", "errors_by_neighborhood", "missing_price_comparison", "census_comparison"]:
         assert (out / f"{name}.png").stat().st_size > 10_000, name

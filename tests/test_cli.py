@@ -11,6 +11,10 @@ LISTING_ONLY_OUTPUTS = [
     "errors_by_borough.csv", "errors_by_room_type.csv", "errors_by_neighborhood.csv",
     "missing_price_by_borough.csv", "missing_price_by_room_type.csv", "missing_price_numeric.csv",
     "errors_by_group.png", "errors_by_neighborhood.png", "missing_price_comparison.png",
+    "errors_by_actual_price_quintile.csv", "errors_by_predicted_price_quintile.csv", "bias_by_price_quintile.png",
+    "feature_importance.csv", "feature_importance_by_fold.csv", "feature_importance.png",
+    "correlation_matrix.csv", "correlation_with_log_price.csv", "correlation_heatmap.png",
+    "model_comparison_ci.csv",
 ]
 
 
@@ -47,3 +51,13 @@ def test_census_failure_falls_back_to_listing_only(tmp_path, monkeypatch, synthe
     assert "Census step failed" in capsys.readouterr().out
     assert (out / "model_summary.csv").exists()
     assert not (out / "census_comparison.csv").exists()
+
+
+def test_skip_census_reports_only_listing_only_comparisons(tmp_path, monkeypatch, synthetic_listings_file):
+    out = tmp_path / "out"
+    run(monkeypatch, "--listings", synthetic_listings_file, "--output-dir", out, "--skip-census")
+    intervals = pd.read_csv(out / "model_comparison_ci.csv")
+    assert set(intervals["run_a"]) == {"listing_only"} and set(intervals["run_b"]) == {"listing_only"}
+    assert len(intervals) == 4
+    assert (intervals["ci_low_usd"] <= intervals["difference_usd"]).all()
+    assert (intervals["difference_usd"] <= intervals["ci_high_usd"]).all()
