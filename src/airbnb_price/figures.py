@@ -1,0 +1,201 @@
+"""Report figures built from the CSV tables in the output directory.
+
+Every figure reads the saved tables, so the charts always match the numbers.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+import pandas as pd  # noqa: E402
+
+# Categorical slots (validated reference palette) plus neutral inks.
+FOCUS = "#257de0"  # random forest / with census
+CONTRAST = "#f47230"  # second series where two must be told apart
+NEUTRAL = "#b3b3b3"  # baseline / reference series
+TEXT = "#191919"
+MUTED = "#666666"
+GRID = "#e6e6e6"
+
+MODEL_LABELS = {
+    "random_forest": "Random forest",
+    "hist_gradient_boosting": "Gradient boosting",
+    "linear_regression": "Linear regression",
+    "neighborhood_median_fallback": "Neighborhood median",
+    "city_median_baseline": "City median",
+}
+
+
+def _style(ax, xlabel: str) -> None:
+    ax.set_xlabel(xlabel, color=MUTED)
+    ax.tick_params(colors=TEXT, labelsize=9, length=0)
+    ax.grid(axis="x", color=GRID, linewidth=0.8)
+    ax.set_axisbelow(True)
+    for side in ["top", "right", "left"]:
+        ax.spines[side].set_visible(False)
+    ax.spines["bottom"].set_color(GRID)
+
+
+def _paired_bars(ax, labels, focus_values, ref_values, focus_label, ref_label, value_fmt="${:,.0f}", label_ref=False):
+    """Horizontal bar pairs: focus series on top, reference series below."""
+    y = range(len(labels))
+    height = 0.38
+    ax.barh([i - height / 2 for i in y], focus_values, height=height, color=FOCUS, label=focus_label)
+    ax.barh([i + height / 2 for i in y], ref_values, height=height, color=NEUTRAL, label=ref_label)
+    for i, value in zip(y, focus_values):
+        ax.text(value, i - height / 2, " " + value_fmt.format(value), va="center", fontsize=8, color=TEXT)
+    if label_ref:
+        for i, value in zip(y, ref_values):
+            ax.text(value, i + height / 2, " " + value_fmt.format(value), va="center", fontsize=8, color=MUTED)
+    ax.set_yticks(list(y))
+    ax.set_yticklabels(labels)
+    ax.invert_yaxis()
+
+
+def plot_errors_by_group(borough: pd.DataFrame, room_type: pd.DataFrame, path: str | Path) -> Path:
+    """MAE by borough and by room type: random forest vs city-median baseline."""
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))
+    for ax, table, column, title in [
+        (axes[0], borough, "neighbourhood_group_cleansed", "By borough"),
+        (axes[1], room_type, "room_type", "By room type"),
+    ]:
+        wide = table.pivot(index=column, columns="model", values="mae_usd")
+        counts = table.groupby(column)["n_listings"].first()
+        wide = wide.sort_values("random_forest", ascending=False)
+        labels = [f"{name}  (n={counts[name]:,})" for name in wide.index]
+        _paired_bars(ax, labels, wide["random_forest"], wide["city_median_baseline"], "Random forest", "City-median baseline")
+        ax.set_title(title, loc="left", fontsize=11, color=TEXT)
+        _style(ax, "Mean absolute error (USD per night)")
+    axes[0].legend(loc="lower right", frameon=False, fontsize=9)
+    fig.suptitle(
+        "Held-out-neighborhood error is highest for Manhattan and hotel rooms",
+        x=0.01, ha="left", fontsize=12, color=TEXT, fontweight="bold",
+    )
+    fig.tight_layout()
+    return _save(fig, path)
+
+
+def plot_neighborhood_errors(
+    neighborhoods: pd.DataFrame, path: str | Path, n: int = 10, min_listings: int = 30
+) -> Path:
+    """Random forest MAE for the n worst and n best held-out neighborhoods."""
+    rf = neighborhoods[(neighborhoods["model"] == "random_forest") & (neighborhoods["n_listings"] >= min_listings)]
+    rf = rf.sort_values("mae_usd", ascending=False)
+    worst, best = rf.head(n), rf.tail(n)
+    picked = pd.concat([worst, best])
+    labels = [
+        f"{row.neighbourhood_cleansed} ({row.neighbourhood_group_cleansed}, n={row.n_listings})"
+        for row in picked.itertuples()
+    ]
+    colors = [CONTRAST] * len(worst) + [FOCUS] * len(best)
+
+    fig, ax = plt.subplots(figsize=(9, 0.32 * len(picked) + 1.4))
+    ax.barh(range(len(picked)), picked["mae_usd"], color=colors, height=0.7)
+    for i, value in enumerate(picked["mae_usd"]):
+        ax.text(value, i, f" ${value:,.0f}", va="center", fontsize=8, color=TEXT)
+    ax.set_yticks(range(len(picked)))
+    ax.set_yticklabels(labels, fontsize=8)
+    ax.invert_yaxis()
+    ax.axhline(len(worst) - 0.5, color=MUTED, linewidth=0.8, linestyle=(0, (3, 3)))
+    ax.text(ax.get_xlim()[1], len(worst) / 2 - 0.5, f"{n} highest error", ha="right", va="center", fontsize=9, color=CONTRAST)
+    ax.text(ax.get_xlim()[1], len(worst) + len(best) / 2 - 0.5, f"{n} lowest error", ha="right", va="center", fontsize=9, color=FOCUS)
+    _style(ax, "Random forest mean absolute error (USD per night)")
+    ax.set_title(
+        f"Held-out neighborhoods with at least {min_listings} listings",
+        loc="left", fontsize=12, color=TEXT, fontweight="bold",
+    )
+    fig.tight_layout()
+    return _save(fig, path)
+
+
+def plot_missing_price(borough: pd.DataFrame, numeric: pd.DataFrame, path: str | Path) -> Path:
+    """Who lacks a price: share by borough, availability and amenities."""
+    fig, axes = plt.subplots(1, 3, figsize=(12, 3.6), gridspec_kw={"width_ratios": [1.4, 1, 1]})
+
+    by = borough.sort_values("pct_without_price", ascending=True)
+    axes[0].barh(by["neighbourhood_group_cleansed"], by["pct_without_price"], color=FOCUS, height=0.6)
+    for i, value in enumerate(by["pct_without_price"]):
+        axes[0].text(value, i, f" {value:.0f}%", va="center", fontsize=8, color=TEXT)
+    axes[0].set_title("Listings without a price, by borough", loc="left", fontsize=10, color=TEXT)
+    _style(axes[0], "Percent of listings")
+
+    numeric = numeric.set_index("variable")
+    for ax, variable, title, unit in [
+        (axes[1], "availability_365", "Median days available per year", "Days"),
+        (axes[2], "amenities_count", "Median amenities listed", "Amenities"),
+    ]:
+        if variable not in numeric.index:
+            ax.set_visible(False)
+            continue
+        values = [numeric.loc[variable, "with_price_median"], numeric.loc[variable, "without_price_median"]]
+        ax.barh(["With price", "Without price"], values, color=[FOCUS, NEUTRAL], height=0.6)
+        for i, value in enumerate(values):
+            ax.text(value, i, f" {value:,.0f}", va="center", fontsize=8, color=TEXT)
+        ax.invert_yaxis()
+        ax.set_title(title, loc="left", fontsize=10, color=TEXT)
+        _style(ax, unit)
+
+    fig.suptitle(
+        "Listings without a price look largely inactive",
+        x=0.01, ha="left", fontsize=12, color=TEXT, fontweight="bold",
+    )
+    fig.tight_layout()
+    return _save(fig, path)
+
+
+def plot_census_comparison(comparison: pd.DataFrame, path: str | Path) -> Path:
+    """MAE of each learned model with and without census tract features."""
+    primary = comparison[
+        (comparison["evaluation_scenario"] == "primary_all_prices")
+        & comparison["model"].isin(["random_forest", "hist_gradient_boosting", "linear_regression"])
+    ].sort_values("mean_mae_usd_listing_only")
+    labels = [MODEL_LABELS[m] for m in primary["model"]]
+
+    fig, ax = plt.subplots(figsize=(8, 3.2))
+    _paired_bars(
+        ax, labels, primary["mean_mae_usd_with_census"], primary["mean_mae_usd_listing_only"],
+        "Listing + census features", "Listing features only", label_ref=True,
+    )
+    _style(ax, "Mean absolute error across the same 5 folds, all prices (USD per night)")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.28), ncol=2, frameon=False, fontsize=9)
+    ax.set_title(
+        "Census tract features help linear regression, not the tree models",
+        loc="left", fontsize=12, color=TEXT, fontweight="bold",
+    )
+    fig.tight_layout()
+    return _save(fig, path)
+
+
+def _save(fig, path: str | Path) -> Path:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path, dpi=200, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    return path
+
+
+def make_figures(output_dir: str | Path) -> list[Path]:
+    """Create every figure whose input tables exist in ``output_dir``."""
+    out = Path(output_dir)
+
+    def table(name: str) -> pd.DataFrame | None:
+        path = out / f"{name}.csv"
+        return pd.read_csv(path) if path.exists() else None
+
+    made: list[Path] = []
+    borough, room = table("errors_by_borough"), table("errors_by_room_type")
+    if borough is not None and room is not None:
+        made.append(plot_errors_by_group(borough, room, out / "errors_by_group.png"))
+    neighborhoods = table("errors_by_neighborhood")
+    if neighborhoods is not None:
+        made.append(plot_neighborhood_errors(neighborhoods, out / "errors_by_neighborhood.png"))
+    missing_borough, missing_numeric = table("missing_price_by_borough"), table("missing_price_numeric")
+    if missing_borough is not None and missing_numeric is not None:
+        made.append(plot_missing_price(missing_borough, missing_numeric, out / "missing_price_comparison.png"))
+    comparison = table("census_comparison")
+    if comparison is not None:
+        made.append(plot_census_comparison(comparison, out / "census_comparison.png"))
+    return made

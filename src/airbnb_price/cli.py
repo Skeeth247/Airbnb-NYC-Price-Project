@@ -1,17 +1,68 @@
-"""Run the first reproducible NYC price-modeling pipeline."""
+"""Run the full reproducible NYC price-modeling pipeline."""
 from __future__ import annotations
 import argparse
+import json
 from pathlib import Path
 import pandas as pd
-from .analysis import error_breakdowns, missing_price_comparison, write_tables
+from .analysis import census_comparison, error_breakdowns, missing_price_comparison, write_tables
 from .data import prepare, read_listings
+from .figures import make_figures
 from .validation import evaluate
+
+CENSUS_OUTPUTS = [
+    "census_match_summary.json",
+    "census_shift_sensitivity.csv",
+    "census_verification_sample.csv",
+    "fold_metrics_with_census.csv",
+    "model_summary_with_census.csv",
+    "census_comparison.csv",
+    "census_comparison.png",
+]
+
+
+def run_census(frame: pd.DataFrame, summary: pd.DataFrame, census_dir: Path, out: Path, folds: int, random_state: int) -> None:
+    """Listing-plus-census models on the same folds; raises if census data is unavailable."""
+    from .census import (
+        ACS_CACHE, CENSUS_FEATURES, TRACTS_CACHE, add_census_features, download_census,
+        shift_sensitivity, verification_sample,
+    )
+
+    if not ((census_dir / ACS_CACHE).exists() and (census_dir / TRACTS_CACHE).exists()):
+        download_census(census_dir)
+    census_frame, match = add_census_features(frame, census_dir)
+
+    # Verification: sensitivity to Inside Airbnb's ~150 m location shift, and
+    # a random sample to check by hand against the Census Bureau geocoder.
+    shift = shift_sensitivity(census_frame, census_dir, seed=random_state)
+    shift.round(2).to_csv(out / "census_shift_sensitivity.csv", index=False)
+    match["shift_test_repetitions"] = int(len(shift))
+    match["shift_test_mean_pct_listings_changed_tract"] = round(float(shift["pct_listings_changed_tract"].mean()), 2)
+    verification_sample(census_frame, seed=random_state).to_csv(out / "census_verification_sample.csv", index=False)
+
+    (out / "census_match_summary.json").write_text(json.dumps(match, indent=2))
+    print(
+        f"\nCensus tracts matched for {match['match_rate_pct']}% of listings; "
+        f"{match['pct_within_150m_of_tract_boundary']}% lie within 150 m of a tract boundary; "
+        f"a random 150 m shift changes the tract for {match['shift_test_mean_pct_listings_changed_tract']}%"
+    )
+
+    detail_c, summary_c, _ = evaluate(
+        census_frame, folds=folds, random_state=random_state, extra_numeric_features=CENSUS_FEATURES
+    )
+    detail_c.to_csv(out / "fold_metrics_with_census.csv", index=False)
+    summary_c.to_csv(out / "model_summary_with_census.csv", index=False)
+    comparison = census_comparison(summary, summary_c)
+    write_tables({"census_comparison": comparison}, out)
+    shown = comparison[comparison["evaluation_scenario"] == "primary_all_prices"]
+    print(shown[["model", "mean_mae_usd_listing_only", "mean_mae_usd_with_census", "mae_change_usd"]].round(2).to_string(index=False))
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--listings", required=True, help="Path to Inside Airbnb listings CSV or CSV.GZ")
-    parser.add_argument("--output-dir", default="outputs", help="Where summaries and fold metrics are written")
+    parser.add_argument("--output-dir", default="outputs", help="Where summaries, tables and figures are written")
+    parser.add_argument("--census-dir", default="data/raw/census", help="ACS and TIGER files (downloaded if missing)")
+    parser.add_argument("--skip-census", action="store_true", help="Run the listing-only analysis without census data")
     parser.add_argument("--folds", type=int, default=5)
     parser.add_argument("--random-state", type=int, default=439)
     args = parser.parse_args()
@@ -21,11 +72,25 @@ def main() -> None:
     detail, summary, predictions = evaluate(frame, folds=args.folds, random_state=args.random_state)
     detail.to_csv(out / "fold_metrics.csv", index=False)
     summary.to_csv(out / "model_summary.csv", index=False)
+    print(summary.to_string(index=False))
 
     # Error breakdowns (primary all-prices run) and priced vs unpriced listings.
     write_tables(error_breakdowns(predictions), out)
     write_tables(missing_price_comparison(read_listings(args.listings)), out)
-    print(summary.to_string(index=False))
+
+    # Census results from an earlier run must not outlive a run that skips them.
+    for name in CENSUS_OUTPUTS:
+        (out / name).unlink(missing_ok=True)
+    if args.skip_census:
+        print("\nCensus step skipped (--skip-census): listing-only results only.")
+    else:
+        try:
+            run_census(frame, summary, Path(args.census_dir), out, args.folds, args.random_state)
+        except Exception as error:  # fallback plan: keep the listing-only results
+            print(f"\nCensus step failed, continuing with listing-only results: {error}")
+
+    for path in make_figures(out):
+        print(f"Figure: {path}")
     print(f"\nWrote outputs to {out.resolve()}")
 
 if __name__ == "__main__":

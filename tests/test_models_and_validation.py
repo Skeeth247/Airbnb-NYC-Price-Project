@@ -70,3 +70,52 @@ def test_tree_model_beats_city_median_on_learnable_data(evaluated):
     _, summary, _ = evaluated
     primary = summary[summary["evaluation_scenario"] == "primary_all_prices"].set_index("model")
     assert primary.loc["random_forest", "mean_mae_usd"] < primary.loc["city_median_baseline", "mean_mae_usd"]
+
+
+# ---------------------------------------------------------------------------
+# Extra numeric features (used for census tract features)
+# ---------------------------------------------------------------------------
+
+def test_preprocessor_defaults_to_listing_features_and_accepts_extras():
+    from airbnb_price.features import NUMERIC_FEATURES
+    from airbnb_price.models import make_preprocessor
+
+    default = dict((name, cols) for name, _, cols in make_preprocessor().transformers)
+    assert default["numeric"] == NUMERIC_FEATURES
+    extended = dict((name, cols) for name, _, cols in make_preprocessor(NUMERIC_FEATURES + ["z"]).transformers)
+    assert extended["numeric"] == NUMERIC_FEATURES + ["z"]
+
+
+@pytest.fixture
+def frame_with_signal(synthetic_frame):
+    """Add a hidden price driver ``z`` that the listing features cannot see."""
+    rng = np.random.default_rng(1)
+    frame = synthetic_frame.copy()
+    frame["z"] = rng.normal(0, 1, len(frame))
+    frame["price_usd_per_night"] = frame["price_usd_per_night"] + 80 * frame["z"]
+    return frame
+
+
+def test_extra_features_use_identical_folds(frame_with_signal):
+    _, summary_a, pred_a = evaluate(frame_with_signal, folds=5, random_state=0)
+    _, summary_b, pred_b = evaluate(frame_with_signal, folds=5, random_state=0, extra_numeric_features=["z"])
+    folds_a = pred_a.drop_duplicates("listing_row").set_index("listing_row")["fold"].sort_index()
+    folds_b = pred_b.drop_duplicates("listing_row").set_index("listing_row")["fold"].sort_index()
+    assert folds_a.equals(folds_b)
+    # Median baselines ignore features, so they must not change at all.
+    baselines = summary_a["model"].isin(["city_median_baseline", "neighborhood_median_fallback"])
+    merged = summary_a[baselines].merge(summary_b, on=["evaluation_scenario", "model"])
+    assert np.allclose(merged["mean_mae_usd_x"], merged["mean_mae_usd_y"])
+
+
+def test_informative_extra_feature_reduces_error(frame_with_signal):
+    _, without, _ = evaluate(frame_with_signal, folds=5, random_state=0)
+    _, with_z, _ = evaluate(frame_with_signal, folds=5, random_state=0, extra_numeric_features=["z"])
+    key = ("primary_all_prices", "linear_regression")
+    mae = lambda s: s.set_index(["evaluation_scenario", "model"]).loc[key, "mean_mae_usd"]
+    assert mae(with_z) < 0.5 * mae(without)
+
+
+def test_missing_extra_feature_column_is_an_error(synthetic_frame):
+    with pytest.raises(ValueError, match="not_a_column"):
+        evaluate(synthetic_frame, folds=5, random_state=0, extra_numeric_features=["not_a_column"])

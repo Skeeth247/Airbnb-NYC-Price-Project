@@ -171,6 +171,30 @@ def missing_price_comparison(raw: pd.DataFrame) -> dict[str, pd.DataFrame]:
     }
 
 
+# ---------------------------------------------------------------------------
+# Listing-only versus listing-plus-census models
+# ---------------------------------------------------------------------------
+
+def census_comparison(listing_only: pd.DataFrame, with_census: pd.DataFrame) -> pd.DataFrame:
+    """Side-by-side summary metrics from two runs on identical folds.
+
+    Negative ``mae_change_usd`` means census features reduced the error. The
+    median baselines ignore features, so their change is zero by design.
+    """
+    keys = ["evaluation_scenario", "model"]
+    metrics = ["mean_mae_usd", "sd_mae_usd", "mean_rmse_usd"]
+    table = listing_only[keys + metrics].merge(
+        with_census[keys + metrics], on=keys, suffixes=("_listing_only", "_with_census"), validate="one_to_one"
+    )
+    for metric in ["mean_mae_usd", "mean_rmse_usd"]:
+        before = table[f"{metric}_listing_only"]
+        after = table[f"{metric}_with_census"]
+        name = metric.replace("mean_", "").replace("_usd", "")
+        table[f"{name}_change_usd"] = after - before
+        table[f"{name}_change_pct"] = 100 * (after - before) / before
+    return table.sort_values(keys).reset_index(drop=True)
+
+
 def write_tables(tables: dict[str, pd.DataFrame], output_dir: str | Path) -> None:
     """Write each table to ``<output_dir>/<name>.csv`` rounded to cents."""
     out = Path(output_dir)
