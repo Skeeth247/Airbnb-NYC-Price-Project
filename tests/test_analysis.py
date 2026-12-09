@@ -207,3 +207,42 @@ def test_model_comparison_intervals_skips_missing_runs(toy_predictions):
     assert (row["model_a"], row["model_b"]) == ("random_forest", "city_median_baseline")
     # Hand check: RF abs errors 100, 40, 20, 20 -> 45; baseline 150, 50, 70, 30 -> 75.
     assert row["difference_usd"] == pytest.approx(-30.0)
+
+
+# ---------------------------------------------------------------------------
+# Bias check by price quintile
+# ---------------------------------------------------------------------------
+
+def test_quintile_bias_matches_hand_calculation():
+    from airbnb_price.analysis import error_by_price_quintile
+
+    actual = np.arange(1, 11, dtype=float) * 100  # $100 ... $1,000
+    predicted = np.full(10, 550.0)  # a model that always predicts the mean
+    preds = pd.DataFrame({"model": "flat", "actual_usd": actual, "predicted_usd": predicted})
+    preds["error_usd"] = preds["predicted_usd"] - preds["actual_usd"]
+    preds["abs_error_usd"] = preds["error_usd"].abs()
+
+    table = error_by_price_quintile(preds)["errors_by_actual_price_quintile"].set_index("price_quintile")
+    assert table["n_listings"].tolist() == [2] * 5
+    # Cheapest fifth ($100, $200): overpriced by 450 and 350 -> +400 on average.
+    assert table.loc[1, "mean_error_usd"] == pytest.approx(400.0)
+    # Most expensive fifth ($900, $1,000): underpriced by 400 on average, every time.
+    assert table.loc[5, "mean_error_usd"] == pytest.approx(-400.0)
+    assert table.loc[5, "pct_underpredicted"] == 100.0
+    assert table.loc[5, "bin_min_usd"] == 900.0 and table.loc[5, "bin_max_usd"] == 1000.0
+
+
+def test_predicted_quintiles_show_a_calibrated_model_has_no_bias():
+    from airbnb_price.analysis import error_by_price_quintile
+
+    rng = np.random.default_rng(0)
+    predicted = rng.uniform(50, 500, 2000)
+    actual = predicted + rng.normal(0, 30, 2000)  # unbiased at every price level
+    preds = pd.DataFrame({"model": "calibrated", "actual_usd": actual, "predicted_usd": predicted})
+    preds["error_usd"] = preds["predicted_usd"] - preds["actual_usd"]
+    preds["abs_error_usd"] = preds["error_usd"].abs()
+    by_pred = error_by_price_quintile(preds)["errors_by_predicted_price_quintile"]
+    assert (by_pred["mean_error_usd"].abs() < 5).all()
+    # Binning by the actual price still shows the regression-to-the-mean pattern.
+    by_actual = error_by_price_quintile(preds)["errors_by_actual_price_quintile"].set_index("price_quintile")
+    assert by_actual.loc[5, "mean_error_usd"] < 0 < by_actual.loc[1, "mean_error_usd"]

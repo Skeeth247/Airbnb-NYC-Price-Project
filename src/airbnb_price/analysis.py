@@ -216,6 +216,55 @@ def census_method_comparison(
 
 
 # ---------------------------------------------------------------------------
+# Bias check: signed error by price level
+# ---------------------------------------------------------------------------
+
+def _quintile_summary(predictions: pd.DataFrame, by: str) -> pd.DataFrame:
+    parts = []
+    for model, rows in predictions.groupby("model", sort=False):
+        rows = rows.copy()
+        rows["price_quintile"] = pd.qcut(rows[by].rank(method="first"), 5, labels=False) + 1
+        table = rows.groupby("price_quintile", as_index=False).agg(
+            n_listings=("actual_usd", "size"),
+            bin_min_usd=(by, "min"),
+            bin_max_usd=(by, "max"),
+            mean_actual_usd=("actual_usd", "mean"),
+            mean_predicted_usd=("predicted_usd", "mean"),
+            mean_error_usd=("error_usd", "mean"),
+            median_error_usd=("error_usd", "median"),
+            mae_usd=("abs_error_usd", "mean"),
+            pct_underpredicted=("error_usd", lambda e: float(100 * (e < 0).mean())),
+        )
+        table.insert(0, "model", model)
+        parts.append(table)
+    out = pd.concat(parts, ignore_index=True)
+    out.insert(1, "binned_by", f"{by.replace('_usd', '')}_price")
+    return out
+
+
+def error_by_price_quintile(predictions: pd.DataFrame) -> dict[str, pd.DataFrame]:
+    """Signed error (predicted minus actual) by price quintile, for every model.
+
+    Two views, because they answer different questions:
+
+    * ``errors_by_actual_price_quintile`` bins listings by their real price.
+      Any imperfect model looks too low on the most expensive fifth and too
+      high on the cheapest fifth here (regression to the mean), so compare
+      models against the baselines rather than against zero.
+    * ``errors_by_predicted_price_quintile`` bins by the model's own
+      prediction (a calibration check): if the mean error in a bin is far
+      from zero, the model's price level is systematically off for listings
+      it calls cheap or expensive.
+
+    Negative ``mean_error_usd`` means the model underprices that bin.
+    """
+    return {
+        "errors_by_actual_price_quintile": _quintile_summary(predictions, "actual_usd"),
+        "errors_by_predicted_price_quintile": _quintile_summary(predictions, "predicted_usd"),
+    }
+
+
+# ---------------------------------------------------------------------------
 # Feature importance: which inputs the model relies on in unseen neighborhoods
 # ---------------------------------------------------------------------------
 

@@ -4,6 +4,7 @@ import pytest
 
 from airbnb_price.figures import (
     make_figures,
+    plot_bias_by_quintile,
     plot_census_comparison,
     plot_errors_by_group,
     plot_feature_importance,
@@ -117,3 +118,13 @@ def test_feature_importance_plot_writes_a_png(tmp_path):
         }
     )
     assert _is_png(plot_feature_importance(importance, tmp_path / "fi.png"))
+
+
+def test_bias_plot_writes_a_png(tmp_path):
+    rows = []
+    for model in ["random_forest", "neighborhood_median_fallback"]:
+        for q in range(1, 6):
+            rows.append({"model": model, "price_quintile": q, "bin_min_usd": 50.0 * q, "bin_max_usd": 50.0 * q + 49,
+                         "mean_error_usd": 60.0 - 30 * q})
+    table = pd.DataFrame(rows)
+    assert _is_png(plot_bias_by_quintile(table, table, tmp_path / "bias.png"))
