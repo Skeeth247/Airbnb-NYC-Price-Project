@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import pandas as pd
 from .analysis import (
-    census_comparison, census_method_comparison, error_breakdowns, missing_price_comparison,
+    census_comparison, census_method_comparison, error_breakdowns, error_by_price_quintile, missing_price_comparison,
     model_comparison_intervals, permutation_importance_by_fold, write_tables,
 )
 from .data import prepare, read_listings
@@ -115,6 +115,7 @@ def main() -> None:
 
     # Error breakdowns (primary all-prices run) and priced vs unpriced listings.
     write_tables(error_breakdowns(predictions), out)
+    write_tables(error_by_price_quintile(predictions), out)
     write_tables(missing_price_comparison(read_listings(args.listings)), out)
 
     # Feature importance: what the random forest relies on in held-out neighborhoods.

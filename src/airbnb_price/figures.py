@@ -218,6 +218,43 @@ def plot_feature_importance(importance: pd.DataFrame, path: str | Path) -> Path:
     return _save(fig, path)
 
 
+def plot_bias_by_quintile(by_actual: pd.DataFrame, by_predicted: pd.DataFrame, path: str | Path) -> Path:
+    """Mean signed error by price quintile: by real price and by predicted price."""
+    models = [("random_forest", FOCUS, "Random forest"), ("neighborhood_median_fallback", NEUTRAL, "Neighborhood median")]
+    fig, axes = plt.subplots(1, 2, figsize=(11, 3.9), sharey=False)
+    for ax, table, title, xlabel in [
+        (axes[0], by_actual, "Binned by actual price", "Actual price quintile"),
+        (axes[1], by_predicted, "Binned by predicted price (calibration)", "Predicted price quintile"),
+    ]:
+        width = 0.38
+        for offset, (model, color, label) in zip([-width / 2, width / 2], models):
+            rows = table[table["model"] == model].sort_values("price_quintile")
+            ax.bar(rows["price_quintile"] + offset, rows["mean_error_usd"], width=width, color=color, label=label)
+            if model == "random_forest":
+                for q, value in zip(rows["price_quintile"], rows["mean_error_usd"]):
+                    ax.text(q + offset, value, f"{value:+,.0f}", ha="center",
+                            va="bottom" if value >= 0 else "top", fontsize=7, color=TEXT)
+        rf = table[table["model"] == "random_forest"].sort_values("price_quintile")
+        ax.set_xticks(list(rf["price_quintile"]))
+        ax.set_xticklabels([f"Q{int(q)}\n${lo:,.0f}-{hi:,.0f}" for q, lo, hi in zip(rf["price_quintile"], rf["bin_min_usd"], rf["bin_max_usd"])], fontsize=7)
+        ax.axhline(0, color=MUTED, linewidth=0.8)
+        ax.set_title(title, loc="left", fontsize=10, color=TEXT)
+        ax.set_xlabel(xlabel, color=MUTED)
+        ax.set_ylabel("Mean predicted - actual (USD)", color=MUTED)
+        ax.grid(axis="y", color=GRID, linewidth=0.8)
+        ax.set_axisbelow(True)
+        for side in ["top", "right"]:
+            ax.spines[side].set_visible(False)
+        ax.tick_params(colors=TEXT, labelsize=8, length=0)
+    axes[0].legend(loc="lower left", frameon=False, fontsize=8)
+    fig.suptitle(
+        "Expensive listings are underpriced; below zero = model too low",
+        x=0.01, ha="left", fontsize=12, color=TEXT, fontweight="bold",
+    )
+    fig.tight_layout()
+    return _save(fig, path)
+
+
 def _save(fig, path: str | Path) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -247,6 +284,9 @@ def make_figures(output_dir: str | Path) -> list[Path]:
     comparison = table("census_comparison")
     if comparison is not None:
         made.append(plot_census_comparison(comparison, out / "census_comparison.png"))
+    by_actual, by_predicted = table("errors_by_actual_price_quintile"), table("errors_by_predicted_price_quintile")
+    if by_actual is not None and by_predicted is not None:
+        made.append(plot_bias_by_quintile(by_actual, by_predicted, out / "bias_by_price_quintile.png"))
     importance = table("feature_importance")
     if importance is not None:
         made.append(plot_feature_importance(importance, out / "feature_importance.png"))
