@@ -72,3 +72,26 @@ def synthetic_frame() -> pd.DataFrame:
     for column in ["neighbourhood_group_cleansed", "neighbourhood_cleansed", "room_type", "property_type"]:
         frame[column] = frame[column].astype("string")
     return frame
+
+
+@pytest.fixture
+def synthetic_raw(synthetic_frame) -> pd.DataFrame:
+    """The synthetic frame in raw Inside Airbnb form, plus 20 unpriced listings."""
+    raw = synthetic_frame.rename(columns={"price_usd_per_night": "price"}).copy()
+    raw["price"] = raw["price"].map(lambda v: f"${v:,.2f}")
+    raw["amenities"] = raw.pop("amenities_count").map(lambda n: str(["Wifi"] * int(n)))
+    raw["availability_365"] = 200
+    raw["number_of_reviews"] = 10
+    unpriced = raw.head(20).copy()
+    unpriced["price"] = ""
+    unpriced["availability_365"] = 0
+    raw = pd.concat([raw, unpriced], ignore_index=True)
+    raw.insert(0, "id", range(1, len(raw) + 1))
+    return raw
+
+
+@pytest.fixture
+def synthetic_listings_file(tmp_path, synthetic_raw) -> Path:
+    path = tmp_path / "listings.csv.gz"
+    synthetic_raw.to_csv(path, index=False, compression="gzip")
+    return path

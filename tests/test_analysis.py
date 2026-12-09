@@ -81,3 +81,32 @@ def test_write_tables_creates_csv_files(tmp_path, toy_predictions):
     write_tables(error_breakdowns(toy_predictions), tmp_path)
     for name in ["errors_by_borough", "errors_by_room_type", "errors_by_neighborhood"]:
         assert (tmp_path / f"{name}.csv").exists()
+
+
+def test_census_comparison_changes_and_baselines():
+    from airbnb_price.analysis import census_comparison
+
+    def summary(rf, city):
+        return pd.DataFrame(
+            {
+                "evaluation_scenario": ["primary_all_prices"] * 2,
+                "model": ["random_forest", "city_median_baseline"],
+                "mean_mae_usd": [rf, city],
+                "sd_mae_usd": [1.0, 1.0],
+                "mean_rmse_usd": [rf * 3, city * 3],
+            }
+        )
+
+    table = census_comparison(summary(150.0, 200.0), summary(135.0, 200.0)).set_index("model")
+    assert table.loc["random_forest", "mae_change_usd"] == pytest.approx(-15.0)
+    assert table.loc["random_forest", "mae_change_pct"] == pytest.approx(-10.0)
+    assert table.loc["random_forest", "rmse_change_usd"] == pytest.approx(-45.0)
+    assert table.loc["city_median_baseline", "mae_change_usd"] == 0
+
+
+def test_census_comparison_rejects_duplicate_rows():
+    from airbnb_price.analysis import census_comparison
+
+    row = {"evaluation_scenario": "primary_all_prices", "model": "random_forest", "mean_mae_usd": 1.0, "sd_mae_usd": 0.0, "mean_rmse_usd": 1.0}
+    with pytest.raises(Exception):
+        census_comparison(pd.DataFrame([row, row]), pd.DataFrame([row]))

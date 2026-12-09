@@ -12,6 +12,9 @@ dependencies = [
   "numpy>=1.26,<3",
   "scikit-learn>=1.4,<2",
   "PyYAML>=6,<7",
+  "matplotlib>=3.8,<4",
+  "geopandas>=1.0,<2",
+  "pyogrio>=0.7",
 ]
 
 [tool.setuptools.packages.find]

@@ -11,32 +11,38 @@ from sklearn.preprocessing import OneHotEncoder
 from .features import CATEGORICAL_FEATURES, FEATURES, NUMERIC_FEATURES
 
 
-def make_preprocessor() -> ColumnTransformer:
+def make_preprocessor(numeric_features: list[str] | None = None) -> ColumnTransformer:
+    """Impute and encode inside each training fold.
+
+    ``numeric_features`` defaults to the listing features; pass a longer list
+    to add extra numeric columns (for example census tract features).
+    """
+    numeric_features = list(NUMERIC_FEATURES if numeric_features is None else numeric_features)
     numeric = Pipeline([("imputer", SimpleImputer(strategy="median", add_indicator=True))])
     categorical = Pipeline([
         ("imputer", SimpleImputer(strategy="most_frequent")),
         ("onehot", OneHotEncoder(handle_unknown="ignore", min_frequency=10, sparse_output=False)),
     ])
     return ColumnTransformer([
-        ("numeric", numeric, NUMERIC_FEATURES),
+        ("numeric", numeric, numeric_features),
         ("categorical", categorical, CATEGORICAL_FEATURES),
     ])
 
 
-def model_factories(random_state: int) -> dict:
+def model_factories(random_state: int, numeric_features: list[str] | None = None) -> dict:
     return {
         "linear_regression": lambda: Pipeline([
-            ("preprocess", make_preprocessor()), ("model", LinearRegression())
+            ("preprocess", make_preprocessor(numeric_features)), ("model", LinearRegression())
         ]),
         "random_forest": lambda: Pipeline([
-            ("preprocess", make_preprocessor()),
+            ("preprocess", make_preprocessor(numeric_features)),
             ("model", RandomForestRegressor(
                 n_estimators=250, min_samples_leaf=3, max_features=0.8,
                 n_jobs=-1, random_state=random_state,
             )),
         ]),
         "hist_gradient_boosting": lambda: Pipeline([
-            ("preprocess", make_preprocessor()),
+            ("preprocess", make_preprocessor(numeric_features)),
             ("model", HistGradientBoostingRegressor(
                 max_iter=150, learning_rate=0.08, l2_regularization=1.0,
                 random_state=random_state,

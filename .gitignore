@@ -9,3 +9,9 @@ outputs/*
 !outputs/.gitkeep
 !data/raw/nyc_listings_2026-09-14.gz
 *.egg-info/
+# Census: keep the small NYC extracts, not the national downloads.
+!data/raw/census/
+data/raw/census/*
+!data/raw/census/nyc_tract_acs2024.csv
+!data/raw/census/nyc_tracts_2024.gpkg
+.pytest_cache/

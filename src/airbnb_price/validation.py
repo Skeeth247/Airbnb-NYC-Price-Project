@@ -6,7 +6,7 @@ import pandas as pd
 from sklearn.metrics import mean_absolute_error, mean_squared_error
 from sklearn.model_selection import GroupKFold
 
-from .features import FEATURES, TARGET
+from .features import FEATURES, NUMERIC_FEATURES, TARGET
 from .models import median_predictions, model_factories
 
 
@@ -60,13 +60,20 @@ def evaluate(
     frame: pd.DataFrame,
     folds: int = 5,
     random_state: int = 439,
+    extra_numeric_features: list[str] | tuple[str, ...] = (),
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Evaluate models with geographic holdouts and train-fold price capping.
+
+    ``extra_numeric_features`` adds columns (e.g. census tract features) to
+    the learned models. Folds depend only on row order and neighborhoods, so
+    runs with and without extras use identical train/test splits.
 
     Returns fold metrics, summary metrics, and one row per listing and model
     with its out-of-fold prediction from the primary all-prices run.
     """
+    extra = list(extra_numeric_features)
     required = [
+        *extra,
         TARGET,
         "neighbourhood_cleansed",
         "neighbourhood_group_cleansed",
@@ -89,7 +96,8 @@ def evaluate(
     splitter = GroupKFold(n_splits=number_of_splits)
     rows: list[dict] = []
     prediction_parts: list[pd.DataFrame] = []
-    factories = model_factories(random_state)
+    model_features = FEATURES + extra
+    factories = model_factories(random_state, NUMERIC_FEATURES + extra)
 
     for fold, (train_idx, test_idx) in enumerate(
         splitter.split(frame, frame[TARGET], groups),
@@ -98,8 +106,8 @@ def evaluate(
         train = frame.iloc[train_idx]
         test = frame.iloc[test_idx]
 
-        X_train = train[FEATURES]
-        X_test = test[FEATURES]
+        X_train = train[model_features]
+        X_test = test[model_features]
         y_train = train[TARGET].to_numpy(dtype=float)
         y_test = test[TARGET].to_numpy(dtype=float)
 
