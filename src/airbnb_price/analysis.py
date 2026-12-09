@@ -286,6 +286,108 @@ def permutation_importance_by_fold(
     return detail, summary
 
 
+# ---------------------------------------------------------------------------
+# Uncertainty: paired bootstrap confidence intervals on MAE differences
+# ---------------------------------------------------------------------------
+
+def cluster_bootstrap_mae_difference(
+    abs_error_a: np.ndarray,
+    abs_error_b: np.ndarray,
+    clusters: pd.Series | np.ndarray,
+    n_boot: int = 2000,
+    seed: int = 439,
+    level: float = 0.95,
+) -> dict[str, float]:
+    """Bootstrap CI for MAE(A) - MAE(B), paired on the same listings.
+
+    Whole clusters (neighborhoods) are resampled with replacement, because the
+    validation holds out whole neighborhoods and errors within a neighborhood
+    are correlated; resampling single listings would make the interval too
+    narrow. Both models are always scored on the same resampled listings.
+    Negative differences mean A has the lower error.
+    """
+    abs_error_a = np.asarray(abs_error_a, dtype=float)
+    abs_error_b = np.asarray(abs_error_b, dtype=float)
+    if abs_error_a.shape != abs_error_b.shape:
+        raise ValueError("Paired comparison needs one error per listing for both models.")
+    codes, uniques = pd.factorize(pd.Series(clusters).astype("string").fillna("(missing)"))
+    n_clusters = len(uniques)
+    sum_a = np.bincount(codes, weights=abs_error_a, minlength=n_clusters)
+    sum_b = np.bincount(codes, weights=abs_error_b, minlength=n_clusters)
+    counts = np.bincount(codes, minlength=n_clusters).astype(float)
+
+    rng = np.random.default_rng(seed)
+    weights = rng.multinomial(n_clusters, np.full(n_clusters, 1 / n_clusters), size=n_boot)
+    diffs = (weights @ (sum_a - sum_b)) / (weights @ counts)
+    tail = 100 * (1 - level) / 2
+    low, high = np.percentile(diffs, [tail, 100 - tail])
+    mae_a = sum_a.sum() / counts.sum()
+    mae_b = sum_b.sum() / counts.sum()
+    return {
+        "mae_a_usd": float(mae_a),
+        "mae_b_usd": float(mae_b),
+        "difference_usd": float(mae_a - mae_b),
+        "ci_low_usd": float(low),
+        "ci_high_usd": float(high),
+        "pct_resamples_a_better": float(100 * np.mean(diffs < 0)),
+        "n_listings": int(counts.sum()),
+        "n_neighborhoods": int(n_clusters),
+        "n_boot": int(n_boot),
+    }
+
+
+# (run A, model A, run B, model B): "is A's error different from B's?"
+DEFAULT_COMPARISONS = [
+    ("listing_only", "random_forest", "listing_only", "city_median_baseline"),
+    ("listing_only", "random_forest", "listing_only", "neighborhood_median_fallback"),
+    ("listing_only", "random_forest", "listing_only", "hist_gradient_boosting"),
+    ("listing_only", "random_forest", "listing_only", "linear_regression"),
+    ("single_tract", "random_forest", "listing_only", "random_forest"),
+    ("buffer", "random_forest", "listing_only", "random_forest"),
+    ("buffer", "random_forest", "single_tract", "random_forest"),
+    ("single_tract", "hist_gradient_boosting", "listing_only", "hist_gradient_boosting"),
+    ("buffer", "hist_gradient_boosting", "listing_only", "hist_gradient_boosting"),
+    ("buffer", "hist_gradient_boosting", "single_tract", "hist_gradient_boosting"),
+    ("single_tract", "linear_regression", "listing_only", "linear_regression"),
+    ("buffer", "linear_regression", "listing_only", "linear_regression"),
+]
+
+
+def model_comparison_intervals(
+    runs: dict[str, pd.DataFrame],
+    comparisons: list[tuple[str, str, str, str]] = DEFAULT_COMPARISONS,
+    n_boot: int = 2000,
+    seed: int = 439,
+) -> pd.DataFrame:
+    """Paired neighborhood-bootstrap CIs for MAE differences between runs/models.
+
+    ``runs`` maps a run name (``listing_only``, ``single_tract``, ``buffer``)
+    to its out-of-fold predictions from ``validation.evaluate``. Comparisons
+    whose runs or models are missing are skipped. MAE here is pooled over all held-out
+    listings, so it can differ by cents from the mean of the five fold MAEs.
+    """
+    rows = []
+    for run_a, model_a, run_b, model_b in comparisons:
+        if run_a not in runs or run_b not in runs:
+            continue
+        a = runs[run_a][runs[run_a]["model"] == model_a].set_index("listing_row").sort_index()
+        b = runs[run_b][runs[run_b]["model"] == model_b].set_index("listing_row").sort_index()
+        if a.empty or b.empty:
+            continue
+        if not a.index.equals(b.index):
+            raise ValueError(f"Cannot pair {run_a}/{model_a} with {run_b}/{model_b}: listings differ.")
+        result = cluster_bootstrap_mae_difference(
+            a["abs_error_usd"].to_numpy(), b["abs_error_usd"].to_numpy(), a[NEIGHBORHOOD], n_boot=n_boot, seed=seed
+        )
+        excludes_zero = result["ci_low_usd"] > 0 or result["ci_high_usd"] < 0
+        rows.append({
+            "run_a": run_a, "model_a": model_a, "run_b": run_b, "model_b": model_b,
+            **result,
+            "ci_excludes_zero": bool(excludes_zero),
+        })
+    return pd.DataFrame(rows)
+
+
 def write_tables(tables: dict[str, pd.DataFrame], output_dir: str | Path) -> None:
     """Write each table to ``<output_dir>/<name>.csv`` rounded to cents."""
     out = Path(output_dir)

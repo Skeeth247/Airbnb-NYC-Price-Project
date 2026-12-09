@@ -160,3 +160,50 @@ def test_permutation_importance_includes_extra_features(synthetic_frame):
     frame = synthetic_frame.assign(z=np.random.default_rng(0).normal(size=len(synthetic_frame)))
     _, summary = permutation_importance_by_fold(frame, folds=5, random_state=0, extra_numeric_features=["z"], n_repeats=2)
     assert "z" in set(summary["feature"])
+
+
+# ---------------------------------------------------------------------------
+# Paired neighborhood bootstrap
+# ---------------------------------------------------------------------------
+
+def test_bootstrap_difference_matches_hand_calculation_and_is_paired():
+    from airbnb_price.analysis import cluster_bootstrap_mae_difference
+
+    a = np.array([10.0, 20.0, 30.0, 40.0])
+    b = a + 5.0  # B is worse by exactly $5 on every listing
+    result = cluster_bootstrap_mae_difference(a, b, ["x", "x", "y", "y"], n_boot=500, seed=0)
+    assert result["mae_a_usd"] == pytest.approx(25.0)
+    assert result["mae_b_usd"] == pytest.approx(30.0)
+    assert result["difference_usd"] == pytest.approx(-5.0)
+    # Pairing: a constant difference gives a zero-width interval.
+    assert result["ci_low_usd"] == pytest.approx(-5.0)
+    assert result["ci_high_usd"] == pytest.approx(-5.0)
+    assert result["pct_resamples_a_better"] == 100.0
+    assert result["n_neighborhoods"] == 2
+
+
+def test_bootstrap_interval_covers_zero_when_models_are_noise_apart():
+    from airbnb_price.analysis import cluster_bootstrap_mae_difference
+
+    rng = np.random.default_rng(1)
+    clusters = np.repeat(np.arange(40), 25)
+    a = rng.exponential(100, 1000)
+    b = rng.exponential(100, 1000)
+    result = cluster_bootstrap_mae_difference(a, b, clusters, n_boot=1000, seed=0)
+    assert result["ci_low_usd"] < 0 < result["ci_high_usd"]
+
+
+def test_model_comparison_intervals_skips_missing_runs(toy_predictions):
+    from airbnb_price.analysis import model_comparison_intervals
+
+    baseline = toy_predictions.assign(
+        model="city_median_baseline", predicted_usd=150.0
+    ).assign(abs_error_usd=lambda d: (d["predicted_usd"] - d["actual_usd"]).abs())
+    runs = {"listing_only": pd.concat([toy_predictions, baseline], ignore_index=True)}
+    table = model_comparison_intervals(runs, n_boot=200, seed=0)
+    # Only the listing-only comparison whose models both exist is reported.
+    assert len(table) == 1
+    row = table.iloc[0]
+    assert (row["model_a"], row["model_b"]) == ("random_forest", "city_median_baseline")
+    # Hand check: RF abs errors 100, 40, 20, 20 -> 45; baseline 150, 50, 70, 30 -> 75.
+    assert row["difference_usd"] == pytest.approx(-30.0)
