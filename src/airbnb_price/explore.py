@@ -10,6 +10,7 @@ import pandas as pd
 
 from .data import read_listings
 from .features import (
+    NUMERIC_FEATURES,
     TARGET,
     _amenity_count,
     _parse_bathrooms,
@@ -23,6 +24,39 @@ def missing_share(series: pd.Series) -> float:
     text = series.astype("string").str.strip()
     blank = series.isna() | text.eq("").fillna(False)
     return float(blank.mean() * 100)
+
+
+def correlation_study(frame: pd.DataFrame, columns: list[str] | None = None) -> dict[str, pd.DataFrame]:
+    """Correlations of log price with the numeric listing (and census) features.
+
+    Spearman rank correlation is the main measure: prices are heavily skewed
+    and many relationships are monotone but not linear. Because ranks do not
+    change under a log transform, Spearman with log price equals Spearman with
+    price. Pearson correlation with log price is reported beside it. Each pair
+    uses the rows where both values are present.
+
+    Returns ``correlation_matrix`` (Spearman, every pair, ``log_price`` first)
+    and ``correlation_with_log_price`` (one row per feature, sorted by |rho|).
+    These are associations, not effects: room type and location are not in
+    the table and drive many of these numbers.
+    """
+    columns = [c for c in (columns or NUMERIC_FEATURES) if c in frame.columns]
+    data = frame[columns].apply(pd.to_numeric, errors="coerce")
+    data.insert(0, "log_price", np.log(frame[TARGET].astype(float)))
+    matrix = data.corr(method="spearman")
+    rows = []
+    for column in columns:
+        pair = data[["log_price", column]].dropna()
+        rows.append({
+            "feature": column,
+            "spearman_rho": float(pair.corr(method="spearman").iloc[0, 1]),
+            "pearson_r_log_price": float(pair.corr(method="pearson").iloc[0, 1]),
+            "n_listings": int(len(pair)),
+            "pct_missing": float(100 * data[column].isna().mean()),
+        })
+    table = pd.DataFrame(rows)
+    table = table.reindex(table["spearman_rho"].abs().sort_values(ascending=False).index).reset_index(drop=True)
+    return {"correlation_matrix": matrix.rename_axis("variable").reset_index(), "correlation_with_log_price": table}
 
 
 def create_charts(listings_path: str, output_dir: str) -> None:

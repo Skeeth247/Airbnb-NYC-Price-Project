@@ -218,6 +218,36 @@ def plot_feature_importance(importance: pd.DataFrame, path: str | Path) -> Path:
     return _save(fig, path)
 
 
+def plot_correlation_heatmap(matrix: pd.DataFrame, path: str | Path) -> Path:
+    """Spearman correlation heatmap; ``log_price`` is the first row and column."""
+    import numpy as np
+
+    table = matrix.set_index("variable")
+    labels = ["Log price" if v == "log_price" else FEATURE_LABELS.get(v, v) for v in table.index]
+    values = table.to_numpy(dtype=float)
+    size = 0.55 * len(labels) + 2.5
+    fig, ax = plt.subplots(figsize=(size + 1.2, size))
+    image = ax.imshow(values, cmap="RdBu_r", vmin=-1, vmax=1)
+    for i in range(len(labels)):
+        for j in range(len(labels)):
+            if np.isfinite(values[i, j]):
+                ax.text(j, i, f"{values[i, j]:.2f}", ha="center", va="center", fontsize=7,
+                        color="white" if abs(values[i, j]) > 0.6 else TEXT)
+    ax.set_xticks(range(len(labels)))
+    ax.set_xticklabels(labels, rotation=45, ha="right", fontsize=8)
+    ax.set_yticks(range(len(labels)))
+    ax.set_yticklabels(labels, fontsize=8)
+    ax.tick_params(length=0)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+    bar = fig.colorbar(image, ax=ax, fraction=0.04, pad=0.02)
+    bar.set_label("Spearman rank correlation", color=MUTED)
+    ax.set_title("Correlation of log price with listing and census features", loc="left",
+                 fontsize=12, color=TEXT, fontweight="bold")
+    fig.tight_layout()
+    return _save(fig, path)
+
+
 def plot_census_methods(methods: pd.DataFrame, path: str | Path) -> Path:
     """MAE per learned model for three feature sets: listing only, single tract, 150 m buffer."""
     primary = methods[
@@ -316,6 +346,9 @@ def make_figures(output_dir: str | Path) -> list[Path]:
     comparison = table("census_comparison")
     if comparison is not None:
         made.append(plot_census_comparison(comparison, out / "census_comparison.png"))
+    correlations = table("correlation_matrix")
+    if correlations is not None:
+        made.append(plot_correlation_heatmap(correlations, out / "correlation_heatmap.png"))
     methods = table("census_method_comparison")
     if methods is not None:
         made.append(plot_census_methods(methods, out / "census_method_comparison.png"))
