@@ -44,6 +44,11 @@ def _add_metric_rows(
                 "rmse_usd": float(
                     np.sqrt(mean_squared_error(y_test, y_pred))
                 ),
+                # Error as a share of the actual price, so cheap and expensive
+                # listings count equally. Prices are always positive here.
+                "mape_pct": float(
+                    100 * np.mean(np.abs(y_test - y_pred) / y_test)
+                ),
             }
         )
 
@@ -209,6 +214,8 @@ def evaluate(
             sd_mae_usd=("mae_usd", "std"),
             mean_rmse_usd=("rmse_usd", "mean"),
             sd_rmse_usd=("rmse_usd", "std"),
+            mean_mape_pct=("mape_pct", "mean"),
+            sd_mape_pct=("mape_pct", "std"),
         )
         .sort_values(
             ["evaluation_scenario", "mean_mae_usd"]

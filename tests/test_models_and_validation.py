@@ -119,3 +119,22 @@ def test_informative_extra_feature_reduces_error(frame_with_signal):
 def test_missing_extra_feature_column_is_an_error(synthetic_frame):
     with pytest.raises(ValueError, match="not_a_column"):
         evaluate(synthetic_frame, folds=5, random_state=0, extra_numeric_features=["not_a_column"])
+
+
+def test_mape_matches_hand_calculation():
+    from airbnb_price.validation import _add_metric_rows
+
+    rows = []
+    frame = pd.DataFrame({"neighbourhood_cleansed": ["A", "A"]})
+    y_test = np.array([100.0, 200.0])
+    # Errors of 10% and 50% -> MAPE 30%; MAE (10 + 100) / 2 = 55.
+    _add_metric_rows(rows, frame, frame, frame, y_test, {"m": np.array([110.0, 100.0])}, 1,
+                     frame["neighbourhood_cleansed"], np.array([0, 1]), "primary_all_prices")
+    assert rows[0]["mape_pct"] == pytest.approx(30.0)
+    assert rows[0]["mae_usd"] == pytest.approx(55.0)
+
+
+def test_summary_reports_mape(evaluated):
+    _, summary, _ = evaluated
+    assert {"mean_mape_pct", "sd_mape_pct"} <= set(summary.columns)
+    assert (summary["mean_mape_pct"] > 0).all()
