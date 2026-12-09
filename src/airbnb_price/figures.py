@@ -218,6 +218,38 @@ def plot_feature_importance(importance: pd.DataFrame, path: str | Path) -> Path:
     return _save(fig, path)
 
 
+def plot_census_methods(methods: pd.DataFrame, path: str | Path) -> Path:
+    """MAE per learned model for three feature sets: listing only, single tract, 150 m buffer."""
+    primary = methods[
+        (methods["evaluation_scenario"] == "primary_all_prices")
+        & methods["model"].isin(["random_forest", "hist_gradient_boosting", "linear_regression"])
+    ].sort_values("mae_usd_listing_only")
+    series = [
+        ("mae_usd_listing_only", NEUTRAL, "Listing features only"),
+        ("mae_usd_single_tract", CONTRAST, "+ census (single tract)"),
+        ("mae_usd_buffer", FOCUS, "+ census (150 m buffer average)"),
+    ]
+    fig, ax = plt.subplots(figsize=(8.5, 3.8))
+    height = 0.26
+    y = list(range(len(primary)))
+    for k, (column, color, label) in enumerate(series):
+        offsets = [i + (k - 1) * height for i in y]
+        ax.barh(offsets, primary[column], height=height, color=color, label=label)
+        for i, value in zip(offsets, primary[column]):
+            ax.text(value, i, f" ${value:,.2f}", va="center", fontsize=7.5, color=TEXT)
+    ax.set_yticks(y)
+    ax.set_yticklabels([MODEL_LABELS[m] for m in primary["model"]])
+    ax.invert_yaxis()
+    _style(ax, "Mean absolute error across the same 5 folds, all prices (USD per night)")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.22), ncol=3, frameon=False, fontsize=8.5)
+    ax.set_title(
+        "Averaging census values over the 150 m privacy circle barely changes error",
+        loc="left", fontsize=12, color=TEXT, fontweight="bold",
+    )
+    fig.tight_layout()
+    return _save(fig, path)
+
+
 def plot_bias_by_quintile(by_actual: pd.DataFrame, by_predicted: pd.DataFrame, path: str | Path) -> Path:
     """Mean signed error by price quintile: by real price and by predicted price."""
     models = [("random_forest", FOCUS, "Random forest"), ("neighborhood_median_fallback", NEUTRAL, "Neighborhood median")]
@@ -284,6 +316,9 @@ def make_figures(output_dir: str | Path) -> list[Path]:
     comparison = table("census_comparison")
     if comparison is not None:
         made.append(plot_census_comparison(comparison, out / "census_comparison.png"))
+    methods = table("census_method_comparison")
+    if methods is not None:
+        made.append(plot_census_methods(methods, out / "census_method_comparison.png"))
     by_actual, by_predicted = table("errors_by_actual_price_quintile"), table("errors_by_predicted_price_quintile")
     if by_actual is not None and by_predicted is not None:
         made.append(plot_bias_by_quintile(by_actual, by_predicted, out / "bias_by_price_quintile.png"))

@@ -25,6 +25,7 @@ CENSUS_OUTPUTS = [
     "model_summary_with_buffer.csv",
     "census_method_comparison.csv",
     "feature_importance_with_buffer.csv",
+    "census_method_comparison.png",
 ]
 
 
