@@ -12,7 +12,7 @@ from .data import prepare, read_listings
 from .explore import correlation_study
 from .features import NUMERIC_FEATURES
 from .figures import make_figures
-from .validation import evaluate
+from .validation import evaluate, tune_random_forest
 
 CENSUS_OUTPUTS = [
     "census_match_summary.json",
@@ -107,6 +107,7 @@ def main() -> None:
     parser.add_argument("--output-dir", default="outputs", help="Where summaries, tables and figures are written")
     parser.add_argument("--census-dir", default="data/raw/census", help="ACS and TIGER files (downloaded if missing)")
     parser.add_argument("--skip-census", action="store_true", help="Run the listing-only analysis without census data")
+    parser.add_argument("--tune", action="store_true", help="Also score a small random forest grid (adds a few minutes)")
     parser.add_argument("--folds", type=int, default=5)
     parser.add_argument("--random-state", type=int, default=439)
     args = parser.parse_args()
@@ -151,6 +152,13 @@ def main() -> None:
     write_tables({"model_comparison_ci": intervals}, out)
     print("\nMAE difference A - B with 95% neighborhood-bootstrap CI (USD):")
     print(intervals[["run_a", "model_a", "run_b", "model_b", "difference_usd", "ci_low_usd", "ci_high_usd"]].round(2).to_string(index=False))
+
+    (out / "rf_tuning.csv").unlink(missing_ok=True)
+    if args.tune:
+        tuning = tune_random_forest(frame, folds=args.folds, random_state=args.random_state)
+        write_tables({"rf_tuning": tuning}, out)
+        print("\nRandom forest settings on the same folds (all prices):")
+        print(tuning.round(2).to_string(index=False))
 
     for path in make_figures(out):
         print(f"Figure: {path}")

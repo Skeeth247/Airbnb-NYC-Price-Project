@@ -230,3 +230,58 @@ def evaluate(
     predictions["abs_error_usd"] = predictions["error_usd"].abs()
 
     return detail, summary, predictions
+
+# Small random forest grid. The first entry is the setting used everywhere else.
+RF_GRID = [
+    {"min_samples_leaf": 3, "max_features": 0.8},
+    {"min_samples_leaf": 1, "max_features": 0.8},
+    {"min_samples_leaf": 10, "max_features": 0.8},
+    {"min_samples_leaf": 3, "max_features": 0.5},
+    {"min_samples_leaf": 10, "max_features": 0.5},
+]
+
+
+def tune_random_forest(
+    frame: pd.DataFrame,
+    folds: int = 5,
+    random_state: int = 439,
+    grid: list[dict] = RF_GRID,
+) -> pd.DataFrame:
+    """Score each random forest setting on the same neighborhood folds (all prices).
+
+    This is a check, not a selection step: picking the best row and reporting
+    its score would reuse the test folds, so the reported MAE would be
+    optimistic. If a setting clearly beats the default, the honest next step
+    is nested cross-validation.
+    """
+    from sklearn.ensemble import RandomForestRegressor
+    from sklearn.pipeline import Pipeline
+
+    from .models import make_preprocessor
+
+    groups = frame["neighbourhood_cleansed"].fillna("__MISSING_NEIGHBORHOOD__")
+    splitter = GroupKFold(n_splits=min(folds, groups.nunique()))
+    splits = list(splitter.split(frame, frame[TARGET], groups))
+    rows = []
+    for setting_id, params in enumerate(grid):
+        for fold, (train_idx, test_idx) in enumerate(splits, start=1):
+            train, test = frame.iloc[train_idx], frame.iloc[test_idx]
+            model = Pipeline([
+                ("preprocess", make_preprocessor()),
+                ("model", RandomForestRegressor(n_estimators=250, n_jobs=-1, random_state=random_state, **params)),
+            ])
+            model.fit(train[FEATURES], train[TARGET].to_numpy(dtype=float))
+            pred = model.predict(test[FEATURES])
+            y_test = test[TARGET].to_numpy(dtype=float)
+            rows.append({
+                "setting": setting_id, **params, "fold": fold,
+                "mae_usd": float(mean_absolute_error(y_test, pred)),
+                "rmse_usd": float(np.sqrt(mean_squared_error(y_test, pred))),
+            })
+    detail = pd.DataFrame(rows)
+    keys = ["setting", *grid[0].keys()]
+    summary = detail.groupby(keys, as_index=False).agg(
+        mean_mae_usd=("mae_usd", "mean"), sd_mae_usd=("mae_usd", "std"), mean_rmse_usd=("rmse_usd", "mean"),
+    )
+    summary["is_default"] = summary["setting"] == 0
+    return summary.sort_values("mean_mae_usd").reset_index(drop=True)

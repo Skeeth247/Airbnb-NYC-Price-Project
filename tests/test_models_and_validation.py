@@ -138,3 +138,15 @@ def test_summary_reports_mape(evaluated):
     _, summary, _ = evaluated
     assert {"mean_mape_pct", "sd_mape_pct"} <= set(summary.columns)
     assert (summary["mean_mape_pct"] > 0).all()
+
+
+def test_tuning_scores_each_setting_and_matches_the_main_run(synthetic_frame):
+    from airbnb_price.validation import tune_random_forest
+
+    grid = [{"min_samples_leaf": 3, "max_features": 0.8}, {"min_samples_leaf": 20, "max_features": 0.5}]
+    table = tune_random_forest(synthetic_frame, folds=5, random_state=0, grid=grid)
+    assert len(table) == 2 and table["is_default"].sum() == 1
+    # The default setting reproduces the main run's random forest exactly (same folds, same model).
+    _, summary, _ = evaluate(synthetic_frame, folds=5, random_state=0)
+    main_rf = summary.set_index(["evaluation_scenario", "model"]).loc[("primary_all_prices", "random_forest"), "mean_mae_usd"]
+    assert table.loc[table["is_default"], "mean_mae_usd"].item() == pytest.approx(main_rf)
