@@ -6,6 +6,7 @@ from airbnb_price.figures import (
     make_figures,
     plot_census_comparison,
     plot_errors_by_group,
+    plot_feature_importance,
     plot_missing_price,
     plot_neighborhood_errors,
 )
@@ -105,3 +106,14 @@ def test_make_figures_uses_whatever_tables_exist(tmp_path, tables):
 
 def test_make_figures_with_no_tables_makes_nothing(tmp_path):
     assert make_figures(tmp_path) == []
+
+
+def test_feature_importance_plot_writes_a_png(tmp_path):
+    importance = pd.DataFrame(
+        {
+            "feature": ["accommodates", "latitude", "amenities_count", "neighbourhood_cleansed"],
+            "mean_mae_increase_usd": [40.0, 12.5, 1.0, -0.2],
+            "sd_across_folds_usd": [5.0, 3.0, 0.5, 0.1],
+        }
+    )
+    assert _is_png(plot_feature_importance(importance, tmp_path / "fi.png"))

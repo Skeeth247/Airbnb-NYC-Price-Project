@@ -169,6 +169,55 @@ def plot_census_comparison(comparison: pd.DataFrame, path: str | Path) -> Path:
     return _save(fig, path)
 
 
+FEATURE_LABELS = {
+    "neighbourhood_group_cleansed": "Borough",
+    "neighbourhood_cleansed": "Neighborhood",
+    "room_type": "Room type",
+    "property_type": "Property type",
+    "accommodates": "Guests accommodated",
+    "bedrooms": "Bedrooms",
+    "beds": "Beds",
+    "bathrooms": "Bathrooms",
+    "amenities_count": "Amenity count",
+    "latitude": "Latitude",
+    "longitude": "Longitude",
+    "tract_median_income": "Tract median income",
+    "tract_median_rent": "Tract median rent",
+    "tract_population": "Tract population",
+    "tract_pop_density_per_km2": "Tract population density",
+    "buffer_median_income": "Median income (150 m buffer)",
+    "buffer_median_rent": "Median rent (150 m buffer)",
+    "buffer_population": "Population (150 m buffer)",
+    "buffer_pop_density_per_km2": "Population density (150 m buffer)",
+}
+
+
+def plot_feature_importance(importance: pd.DataFrame, path: str | Path) -> Path:
+    """Permutation importance (MAE increase when a feature is shuffled), with fold spread."""
+    table = importance.sort_values("mean_mae_increase_usd", ascending=False)
+    labels = [FEATURE_LABELS.get(f, f) for f in table["feature"]]
+    fig, ax = plt.subplots(figsize=(8, 0.34 * len(table) + 1.3))
+    y = range(len(table))
+    ax.barh(list(y), table["mean_mae_increase_usd"], color=FOCUS, height=0.65)
+    ax.errorbar(
+        table["mean_mae_increase_usd"], list(y), xerr=table["sd_across_folds_usd"].fillna(0),
+        fmt="none", ecolor=MUTED, elinewidth=1, capsize=2,
+    )
+    for i, value in enumerate(table["mean_mae_increase_usd"]):
+        ax.text(max(value, 0), i, f"  +${value:,.1f}", va="center", ha="left", fontsize=8, color=TEXT)
+    ax.set_yticks(list(y))
+    ax.set_yticklabels(labels, fontsize=9)
+    ax.invert_yaxis()
+    ax.axvline(0, color=MUTED, linewidth=0.8)
+    _style(ax, "Increase in held-out MAE when the feature is shuffled (USD per night)")
+    ax.set_title(
+        "What the random forest relies on in unseen neighborhoods",
+        loc="left", fontsize=12, color=TEXT, fontweight="bold",
+    )
+    fig.tight_layout()
+    return _save(fig, path)
+
+
 def _save(fig, path: str | Path) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -198,4 +247,7 @@ def make_figures(output_dir: str | Path) -> list[Path]:
     comparison = table("census_comparison")
     if comparison is not None:
         made.append(plot_census_comparison(comparison, out / "census_comparison.png"))
+    importance = table("feature_importance")
+    if importance is not None:
+        made.append(plot_feature_importance(importance, out / "feature_importance.png"))
     return made
