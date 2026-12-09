@@ -131,3 +131,32 @@ def test_census_method_comparison_lines_up_three_runs():
     assert rf["mae_buffer_change_vs_single_tract_usd"] == pytest.approx(-3.0)
     assert rf["rmse_buffer_change_vs_single_tract_usd"] == pytest.approx(-9.0)
     assert table.loc["city_median_baseline", "mae_buffer_change_vs_single_tract_usd"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Permutation feature importance
+# ---------------------------------------------------------------------------
+
+def test_permutation_importance_ranks_the_true_price_driver_first(synthetic_frame):
+    from airbnb_price.analysis import permutation_importance_by_fold
+    from airbnb_price.features import FEATURES
+
+    detail, summary = permutation_importance_by_fold(synthetic_frame, folds=5, random_state=0, n_repeats=3)
+    assert len(detail) == 5 * len(FEATURES)  # one row per fold and feature
+    assert set(summary["feature"]) == set(FEATURES)
+    assert summary["rank"].tolist() == list(range(1, len(FEATURES) + 1))
+    # Synthetic price = 50 + 40 * accommodates (+100 in Manhattan): guest count
+    # (or its near-copies beds/room type) must dominate, and noise columns
+    # such as the amenity count must matter far less.
+    top = summary.iloc[0]["feature"]
+    assert top in {"accommodates", "beds", "bedrooms", "room_type"}
+    by = summary.set_index("feature")["mean_mae_increase_usd"]
+    assert by["amenities_count"] < 0.2 * by[top]
+
+
+def test_permutation_importance_includes_extra_features(synthetic_frame):
+    from airbnb_price.analysis import permutation_importance_by_fold
+
+    frame = synthetic_frame.assign(z=np.random.default_rng(0).normal(size=len(synthetic_frame)))
+    _, summary = permutation_importance_by_fold(frame, folds=5, random_state=0, extra_numeric_features=["z"], n_repeats=2)
+    assert "z" in set(summary["feature"])

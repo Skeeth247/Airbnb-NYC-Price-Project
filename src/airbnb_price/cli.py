@@ -4,7 +4,10 @@ import argparse
 import json
 from pathlib import Path
 import pandas as pd
-from .analysis import census_comparison, census_method_comparison, error_breakdowns, missing_price_comparison, write_tables
+from .analysis import (
+    census_comparison, census_method_comparison, error_breakdowns, missing_price_comparison,
+    permutation_importance_by_fold, write_tables,
+)
 from .data import prepare, read_listings
 from .figures import make_figures
 from .validation import evaluate
@@ -21,6 +24,7 @@ CENSUS_OUTPUTS = [
     "fold_metrics_with_buffer.csv",
     "model_summary_with_buffer.csv",
     "census_method_comparison.csv",
+    "feature_importance_with_buffer.csv",
 ]
 
 
@@ -70,6 +74,10 @@ def run_census(frame: pd.DataFrame, summary: pd.DataFrame, census_dir: Path, out
     )
     detail_b.to_csv(out / "fold_metrics_with_buffer.csv", index=False)
     summary_b.to_csv(out / "model_summary_with_buffer.csv", index=False)
+    _, importance_b = permutation_importance_by_fold(
+        buffer_frame, folds=folds, random_state=random_state, extra_numeric_features=BUFFER_FEATURES
+    )
+    write_tables({"feature_importance_with_buffer": importance_b}, out)
     methods = census_method_comparison(summary, summary_c, summary_b)
     write_tables({"census_method_comparison": methods}, out)
     means = stability.drop(columns="repetition").mean()
@@ -101,6 +109,14 @@ def main() -> None:
     # Error breakdowns (primary all-prices run) and priced vs unpriced listings.
     write_tables(error_breakdowns(predictions), out)
     write_tables(missing_price_comparison(read_listings(args.listings)), out)
+
+    # Feature importance: what the random forest relies on in held-out neighborhoods.
+    importance_detail, importance = permutation_importance_by_fold(
+        frame, folds=args.folds, random_state=args.random_state
+    )
+    write_tables({"feature_importance": importance, "feature_importance_by_fold": importance_detail}, out)
+    print("\nRandom forest permutation importance (MAE increase in USD, held-out folds):")
+    print(importance[["rank", "feature", "mean_mae_increase_usd", "sd_across_folds_usd"]].round(2).to_string(index=False))
 
     # Census results from an earlier run must not outlive a run that skips them.
     for name in CENSUS_OUTPUTS:

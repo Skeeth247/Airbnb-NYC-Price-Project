@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .features import _amenity_count, _parse_bathrooms, parse_price
+from .features import FEATURES, NUMERIC_FEATURES, TARGET, _amenity_count, _parse_bathrooms, parse_price
 
 BOROUGH = "neighbourhood_group_cleansed"
 NEIGHBORHOOD = "neighbourhood_cleansed"
@@ -213,6 +213,77 @@ def census_method_comparison(
     for metric in ["mae", "rmse"]:
         table[f"{metric}_buffer_change_vs_single_tract_usd"] = table[f"{metric}_usd_buffer"] - table[f"{metric}_usd_single_tract"]
     return table.sort_values(keys).reset_index(drop=True)
+
+
+# ---------------------------------------------------------------------------
+# Feature importance: which inputs the model relies on in unseen neighborhoods
+# ---------------------------------------------------------------------------
+
+def permutation_importance_by_fold(
+    frame: pd.DataFrame,
+    folds: int = 5,
+    random_state: int = 439,
+    extra_numeric_features: list[str] | tuple[str, ...] = (),
+    model_name: str = "random_forest",
+    n_repeats: int = 5,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Permutation importance on each held-out fold of the grouped validation.
+
+    The model is refit on each training fold (same folds and settings as
+    ``validation.evaluate``). Each input column of the held-out fold is then
+    shuffled ``n_repeats`` times and the increase in MAE (USD) is recorded:
+    the more the error rises, the more the model relies on that input when
+    pricing listings in neighborhoods it never saw.
+
+    Caveats: correlated inputs share credit (shuffling latitude alone leaves
+    longitude and borough in place), so importances understate a group of
+    related features; and the neighborhood label of a held-out neighborhood is
+    always unseen in training, so its importance is near zero by design.
+
+    Returns per-fold rows and a summary sorted by mean MAE increase.
+    """
+    from sklearn.inspection import permutation_importance
+    from sklearn.model_selection import GroupKFold
+
+    from .models import model_factories
+
+    extra = list(extra_numeric_features)
+    features = FEATURES + extra
+    groups = frame[NEIGHBORHOOD].fillna("__MISSING_NEIGHBORHOOD__")
+    splitter = GroupKFold(n_splits=min(folds, groups.nunique()))
+    make_model = model_factories(random_state, NUMERIC_FEATURES + extra)[model_name]
+
+    rows = []
+    for fold, (train_idx, test_idx) in enumerate(splitter.split(frame, frame[TARGET], groups), start=1):
+        train, test = frame.iloc[train_idx], frame.iloc[test_idx]
+        model = make_model()
+        model.fit(train[features], train[TARGET].to_numpy(dtype=float))
+        result = permutation_importance(
+            model, test[features], test[TARGET].to_numpy(dtype=float),
+            scoring="neg_mean_absolute_error", n_repeats=n_repeats, random_state=random_state,
+        )
+        for i, feature in enumerate(features):
+            rows.append({
+                "fold": fold,
+                "model": model_name,
+                "feature": feature,
+                "mae_increase_usd": float(result.importances_mean[i]),
+                "sd_over_repeats_usd": float(result.importances_std[i]),
+            })
+    detail = pd.DataFrame(rows)
+    summary = (
+        detail.groupby(["model", "feature"], as_index=False)
+        .agg(
+            mean_mae_increase_usd=("mae_increase_usd", "mean"),
+            sd_across_folds_usd=("mae_increase_usd", "std"),
+            min_fold_usd=("mae_increase_usd", "min"),
+            max_fold_usd=("mae_increase_usd", "max"),
+        )
+        .sort_values("mean_mae_increase_usd", ascending=False)
+        .reset_index(drop=True)
+    )
+    summary.insert(2, "rank", range(1, len(summary) + 1))
+    return detail, summary
 
 
 def write_tables(tables: dict[str, pd.DataFrame], output_dir: str | Path) -> None:
