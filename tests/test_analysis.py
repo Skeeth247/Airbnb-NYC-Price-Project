@@ -110,3 +110,24 @@ def test_census_comparison_rejects_duplicate_rows():
     row = {"evaluation_scenario": "primary_all_prices", "model": "random_forest", "mean_mae_usd": 1.0, "sd_mae_usd": 0.0, "mean_rmse_usd": 1.0}
     with pytest.raises(Exception):
         census_comparison(pd.DataFrame([row, row]), pd.DataFrame([row]))
+
+
+def test_census_method_comparison_lines_up_three_runs():
+    from airbnb_price.analysis import census_method_comparison
+
+    def summary(rf, city):
+        return pd.DataFrame(
+            {
+                "evaluation_scenario": ["primary_all_prices"] * 2,
+                "model": ["random_forest", "city_median_baseline"],
+                "mean_mae_usd": [rf, city],
+                "mean_rmse_usd": [rf * 3, city * 3],
+            }
+        )
+
+    table = census_method_comparison(summary(150.0, 200.0), summary(152.0, 200.0), summary(149.0, 200.0)).set_index("model")
+    rf = table.loc["random_forest"]
+    assert (rf["mae_usd_listing_only"], rf["mae_usd_single_tract"], rf["mae_usd_buffer"]) == (150.0, 152.0, 149.0)
+    assert rf["mae_buffer_change_vs_single_tract_usd"] == pytest.approx(-3.0)
+    assert rf["rmse_buffer_change_vs_single_tract_usd"] == pytest.approx(-9.0)
+    assert table.loc["city_median_baseline", "mae_buffer_change_vs_single_tract_usd"] == 0

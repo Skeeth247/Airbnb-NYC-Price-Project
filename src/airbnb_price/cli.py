@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import pandas as pd
-from .analysis import census_comparison, error_breakdowns, missing_price_comparison, write_tables
+from .analysis import census_comparison, census_method_comparison, error_breakdowns, missing_price_comparison, write_tables
 from .data import prepare, read_listings
 from .figures import make_figures
 from .validation import evaluate
@@ -17,14 +17,18 @@ CENSUS_OUTPUTS = [
     "model_summary_with_census.csv",
     "census_comparison.csv",
     "census_comparison.png",
+    "buffer_shift_stability.csv",
+    "fold_metrics_with_buffer.csv",
+    "model_summary_with_buffer.csv",
+    "census_method_comparison.csv",
 ]
 
 
 def run_census(frame: pd.DataFrame, summary: pd.DataFrame, census_dir: Path, out: Path, folds: int, random_state: int) -> None:
     """Listing-plus-census models on the same folds; raises if census data is unavailable."""
     from .census import (
-        ACS_CACHE, CENSUS_FEATURES, TRACTS_CACHE, add_census_features, download_census,
-        shift_sensitivity, verification_sample,
+        ACS_CACHE, BUFFER_FEATURES, CENSUS_FEATURES, TRACTS_CACHE, add_buffer_features, add_census_features,
+        buffer_shift_stability, download_census, shift_sensitivity, verification_sample,
     )
 
     if not ((census_dir / ACS_CACHE).exists() and (census_dir / TRACTS_CACHE).exists()):
@@ -55,6 +59,26 @@ def run_census(frame: pd.DataFrame, summary: pd.DataFrame, census_dir: Path, out
     write_tables({"census_comparison": comparison}, out)
     shown = comparison[comparison["evaluation_scenario"] == "primary_all_prices"]
     print(shown[["model", "mean_mae_usd_listing_only", "mean_mae_usd_with_census", "mae_change_usd"]].round(2).to_string(index=False))
+
+    # Buffer averaging: census values over the 150 m circle the listing could
+    # really be in, instead of the single tract under the shifted point.
+    buffer_frame = add_buffer_features(census_frame, census_dir)
+    stability = buffer_shift_stability(buffer_frame, census_dir, seed=random_state)
+    stability.round(2).to_csv(out / "buffer_shift_stability.csv", index=False)
+    detail_b, summary_b, _ = evaluate(
+        buffer_frame, folds=folds, random_state=random_state, extra_numeric_features=BUFFER_FEATURES
+    )
+    detail_b.to_csv(out / "fold_metrics_with_buffer.csv", index=False)
+    summary_b.to_csv(out / "model_summary_with_buffer.csv", index=False)
+    methods = census_method_comparison(summary, summary_c, summary_b)
+    write_tables({"census_method_comparison": methods}, out)
+    means = stability.drop(columns="repetition").mean()
+    print(
+        f"\nUnder a random 150 m shift, mean income change: single tract {means['single_tract_mean_abs_income_change_pct']:.1f}% "
+        f"vs 150 m buffer {means['buffer_mean_abs_income_change_pct']:.1f}%"
+    )
+    shown = methods[methods["evaluation_scenario"] == "primary_all_prices"]
+    print(shown[["model", "mae_usd_listing_only", "mae_usd_single_tract", "mae_usd_buffer"]].round(2).to_string(index=False))
 
 
 def main() -> None:
