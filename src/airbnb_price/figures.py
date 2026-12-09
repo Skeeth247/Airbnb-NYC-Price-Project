@@ -203,8 +203,9 @@ def plot_feature_importance(importance: pd.DataFrame, path: str | Path) -> Path:
         table["mean_mae_increase_usd"], list(y), xerr=table["sd_across_folds_usd"].fillna(0),
         fmt="none", ecolor=MUTED, elinewidth=1, capsize=2,
     )
-    for i, value in enumerate(table["mean_mae_increase_usd"]):
-        ax.text(max(value, 0), i, f"  +${value:,.1f}", va="center", ha="left", fontsize=8, color=TEXT)
+    spread = table["sd_across_folds_usd"].fillna(0)
+    for i, (value, sd) in enumerate(zip(table["mean_mae_increase_usd"], spread)):
+        ax.text(max(value + sd, 0), i, f"  +${value:,.1f}", va="center", ha="left", fontsize=8, color=TEXT)
     ax.set_yticks(list(y))
     ax.set_yticklabels(labels, fontsize=9)
     ax.invert_yaxis()
@@ -310,7 +311,7 @@ def plot_bias_by_quintile(by_actual: pd.DataFrame, by_predicted: pd.DataFrame, p
         ax.tick_params(colors=TEXT, labelsize=8, length=0)
     axes[0].legend(loc="lower left", frameon=False, fontsize=8)
     fig.suptitle(
-        "Expensive listings are underpriced; below zero = model too low",
+        "Top-quintile underpricing is mostly regression to the mean: binned by its own prediction, the forest is within $30",
         x=0.01, ha="left", fontsize=12, color=TEXT, fontweight="bold",
     )
     fig.tight_layout()
