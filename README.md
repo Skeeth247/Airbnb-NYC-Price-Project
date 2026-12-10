@@ -74,7 +74,21 @@ RUN_SLOW=1 python -m pytest       # all 83, including the full end-to-end run (s
 
 The slow test runs the whole pipeline on the real data and checks that every reported number is reproduced.
 
-### 5. Optional: exploratory charts
+### 5. Use the database
+
+The pipeline stores the cleaned listings, neighborhoods, census tracts and every held-out prediction in a SQLite database, `outputs/airbnb_nyc.db`, and runs its SQL queries against it. SQLite is built into Python: there is nothing extra to install, no server, and no username or password. The file is rebuilt on every run (step 3), so it is not committed.
+
+To query it after a run:
+
+```bash
+python -c "import sqlite3, pandas as pd; print(pd.read_sql('SELECT * FROM boroughs', sqlite3.connect('outputs/airbnb_nyc.db')))"
+```
+
+Or, if the `sqlite3` command-line tool is installed: `sqlite3 outputs/airbnb_nyc.db "SELECT * FROM boroughs;"`
+
+The schema, table relationships and every query are documented in [`docs/DATABASE.md`](docs/DATABASE.md). Table definitions are in `src/airbnb_price/sql/schema.sql` and the queries in `src/airbnb_price/sql/queries.sql`.
+
+### 6. Optional: exploratory charts
 
 ```bash
 python -m airbnb_price.explore --listings data/raw/nyc_listings_2026-09-14.gz --output-dir outputs
