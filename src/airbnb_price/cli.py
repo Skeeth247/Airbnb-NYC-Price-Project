@@ -3,11 +3,13 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import numpy as np
 import pandas as pd
 from .analysis import (
     census_comparison, census_method_comparison, error_breakdowns, error_by_price_quintile, missing_price_comparison,
     model_comparison_intervals, permutation_importance_by_fold, write_tables,
 )
+from . import database
 from .data import prepare, read_listings
 from .explore import correlation_study
 from .features import NUMERIC_FEATURES
@@ -32,7 +34,8 @@ CENSUS_OUTPUTS = [
 
 
 def run_census(
-    frame: pd.DataFrame, summary: pd.DataFrame, census_dir: Path, out: Path, folds: int, random_state: int
+    frame: pd.DataFrame, summary: pd.DataFrame, census_dir: Path, out: Path, folds: int, random_state: int,
+    db=None,
 ) -> dict[str, pd.DataFrame]:
     """Listing-plus-census models on the same folds; raises if census data is unavailable.
 
@@ -47,6 +50,16 @@ def run_census(
     if not ((census_dir / ACS_CACHE).exists() and (census_dir / TRACTS_CACHE).exists()):
         download_census(census_dir)
     census_frame, match = add_census_features(frame, census_dir)
+    if db is not None:
+        # Store tracts, ACS values and each listing's tract, then read the
+        # model's census features back through the SQL join. They must equal
+        # the in-memory join exactly; the census models train on the SQL values.
+        database.load_census(db, census_dir, census_frame)
+        from_db = database.listing_census_features(db, len(census_frame))
+        in_memory = census_frame[CENSUS_FEATURES].astype(float)
+        if not np.allclose(from_db.to_numpy(), in_memory.to_numpy(), rtol=0, atol=0, equal_nan=True):
+            raise ValueError("Census features from the database differ from the in-memory join.")
+        census_frame[CENSUS_FEATURES] = from_db[CENSUS_FEATURES].to_numpy()
     # Correlation study with the census features (replaces the listing-only version).
     write_tables(correlation_study(census_frame, NUMERIC_FEATURES + CENSUS_FEATURES), out)
 
@@ -108,12 +121,17 @@ def main() -> None:
     parser.add_argument("--census-dir", default="data/raw/census", help="ACS and TIGER files (downloaded if missing)")
     parser.add_argument("--skip-census", action="store_true", help="Run the listing-only analysis without census data")
     parser.add_argument("--tune", action="store_true", help="Also score a small random forest grid (adds a few minutes)")
+    parser.add_argument("--database", help="SQLite file to build (default: <output-dir>/airbnb_nyc.db)")
     parser.add_argument("--folds", type=int, default=5)
     parser.add_argument("--random-state", type=int, default=439)
     args = parser.parse_args()
 
     out = Path(args.output_dir)
     frame, _ = prepare(args.listings, out)
+    raw = read_listings(args.listings)
+    db_path = Path(args.database) if args.database else out / "airbnb_nyc.db"
+    db = database.create_database(db_path)
+    database.load_listings(db, raw, frame)
     detail, summary, predictions = evaluate(frame, folds=args.folds, random_state=args.random_state)
     detail.to_csv(out / "fold_metrics.csv", index=False)
     summary.to_csv(out / "model_summary.csv", index=False)
@@ -122,7 +140,7 @@ def main() -> None:
     # Error breakdowns (primary all-prices run) and priced vs unpriced listings.
     write_tables(error_breakdowns(predictions), out)
     write_tables(error_by_price_quintile(predictions), out)
-    write_tables(missing_price_comparison(read_listings(args.listings)), out)
+    write_tables(missing_price_comparison(raw), out)
 
     # Correlation study (EDA); the census step adds census features to it.
     write_tables(correlation_study(frame), out)
@@ -137,15 +155,23 @@ def main() -> None:
 
     runs = {"listing_only": predictions}
     # Census results from an earlier run must not outlive a run that skips them.
-    for name in CENSUS_OUTPUTS:
+    for name in CENSUS_OUTPUTS + [f"sql_{q}.csv" for q in database.CENSUS_QUERIES]:
         (out / name).unlink(missing_ok=True)
     if args.skip_census:
         print("\nCensus step skipped (--skip-census): listing-only results only.")
     else:
         try:
-            runs.update(run_census(frame, summary, Path(args.census_dir), out, args.folds, args.random_state))
+            runs.update(run_census(frame, summary, Path(args.census_dir), out, args.folds, args.random_state, db))
         except Exception as error:  # fallback plan: keep the listing-only results
             print(f"\nCensus step failed, continuing with listing-only results: {error}")
+
+    # Database: store every held-out prediction, then run the SQL analysis queries.
+    database.load_predictions(db, runs)
+    sql_tables = database.run_queries(db, with_census="single_tract" in runs)
+    write_tables(sql_tables, out)
+    db.close()
+    counts = sql_tables["sql_table_row_counts"]
+    print(f"\nDatabase {db_path}: " + ", ".join(f"{t} {n:,}" for t, n in counts.itertuples(index=False)))
 
     # Uncertainty: are the differences between models and feature sets real?
     intervals = model_comparison_intervals(runs, seed=args.random_state)

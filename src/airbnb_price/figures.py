@@ -10,6 +10,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
+import matplotlib.ticker  # noqa: E402
 import pandas as pd  # noqa: E402
 
 # Categorical slots (validated reference palette) plus neutral inks.
@@ -318,6 +319,46 @@ def plot_bias_by_quintile(by_actual: pd.DataFrame, by_predicted: pd.DataFrame, p
     return _save(fig, path)
 
 
+def plot_predicted_vs_actual(predictions: pd.DataFrame, path: str | Path) -> Path:
+    """Held-out random forest predictions against actual prices, log-log."""
+    import numpy as np
+
+    actual = predictions["actual_usd"].to_numpy(float)
+    predicted = np.clip(predictions["predicted_usd"].to_numpy(float), 1, None)
+    mae = float(np.mean(np.abs(predictions["predicted_usd"] - predictions["actual_usd"])))
+    under = float(np.mean(predicted < actual)) * 100
+
+    fig, ax = plt.subplots(figsize=(6.4, 6.0))
+    ax.scatter(actual, predicted, s=4, alpha=0.18, color=FOCUS, linewidths=0, rasterized=True)
+    low, high = 10, max(actual.max(), predicted.max()) * 1.2
+    ax.plot([low, high], [low, high], linestyle="--", color=TEXT, linewidth=1, label="Prediction = actual")
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    ax.set_xlim(low, high)
+    ax.set_ylim(low, high)
+    ax.set_aspect("equal")
+    ticks = [10, 30, 100, 300, 1000, 3000, 10000, 30000]
+    for axis in (ax.xaxis, ax.yaxis):
+        axis.set_major_locator(matplotlib.ticker.FixedLocator(ticks))
+        axis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"${v:,.0f}"))
+        axis.set_minor_locator(matplotlib.ticker.NullLocator())
+    ax.set_xlabel("Actual asking price per night (log scale)", color=MUTED)
+    ax.set_ylabel("Predicted price per night (log scale)", color=MUTED)
+    ax.grid(color=GRID, linewidth=0.8)
+    ax.set_axisbelow(True)
+    for side in ["top", "right"]:
+        ax.spines[side].set_visible(False)
+    ax.tick_params(colors=TEXT, labelsize=8, length=0)
+    ax.text(0.03, 0.97, f"{len(actual):,} held-out listings\nMAE ${mae:,.2f} (pooled)\n{under:.0f}% predicted below actual",
+            transform=ax.transAxes, va="top", fontsize=8, color=TEXT)
+    ax.text(0.97, 0.06, "below the line: underpriced", transform=ax.transAxes, ha="right", fontsize=8, color=MUTED)
+    ax.legend(loc="lower right", bbox_to_anchor=(1, 0.08), frameon=False, fontsize=8)
+    ax.set_title("Random forest in unseen neighborhoods: expensive listings fall below the line",
+                 loc="left", fontsize=10, color=TEXT, fontweight="bold")
+    fig.tight_layout()
+    return _save(fig, path)
+
+
 def _save(fig, path: str | Path) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -359,4 +400,7 @@ def make_figures(output_dir: str | Path) -> list[Path]:
     importance = table("feature_importance")
     if importance is not None:
         made.append(plot_feature_importance(importance, out / "feature_importance.png"))
+    rf_predictions = table("sql_random_forest_predictions")
+    if rf_predictions is not None:
+        made.append(plot_predicted_vs_actual(rf_predictions, out / "predicted_vs_actual.png"))
     return made
