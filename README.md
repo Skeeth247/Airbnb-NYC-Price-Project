@@ -1,6 +1,5 @@
 # What Drives Airbnb Nightly Prices in NYC?
 
-**CS 439 Intro to Data Science course project** · Laksh Panchal and Saketh Boddu
 
 This project asks a single question: **how well can a listing's own characteristics predict its advertised nightly price on Airbnb in New York City, including in neighborhoods the model has never seen?** It builds one reproducible pipeline that collects, cleans, and integrates Airbnb and U.S. Census data, trains and compares five models, and explains where and why the predictions fail.
 
