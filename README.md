@@ -53,13 +53,14 @@ pip install -e .
 python -m airbnb_price.cli --listings data/raw/nyc_listings_2026-09-14.gz
 ```
 
-This takes about 2 minutes. It prints the model results and writes every table and figure to `outputs/`. Useful options:
+This takes about 5 minutes. It prints the model results, builds the SQLite database `outputs/airbnb_nyc.db`, and writes every table and figure to `outputs/`. Useful options:
 
 | Option | Effect |
 | --- | --- |
 | `--skip-census` | Listing-only analysis, without the census step |
 | `--output-dir DIR` | Write results somewhere other than `outputs/` |
 | `--folds N`, `--random-state N` | Change the cross-validation setup (defaults: 5 and 439) |
+| `--database PATH` | Where to build the SQLite database (default `outputs/airbnb_nyc.db`) |
 | `--tune` | Also score 5 random forest settings on the same folds (`rf_tuning.csv`; adds a few minutes). A check, not model selection |
 
 If the census files cannot be loaded, the pipeline prints a warning and continues with the listing-only results.
@@ -67,8 +68,8 @@ If the census files cannot be loaded, the pipeline prints a warning and continue
 ### 4. Run the tests
 
 ```bash
-python -m pytest                  # 75 tests, about 2 minutes
-RUN_SLOW=1 python -m pytest       # all 76, including the full end-to-end run (several minutes)
+python -m pytest                  # 82 tests, about 2 minutes
+RUN_SLOW=1 python -m pytest       # all 83, including the full end-to-end run (several minutes)
 ```
 
 The slow test runs the whole pipeline on the real data and checks that every reported number is reproduced.
@@ -99,8 +100,10 @@ Everything in `outputs/` is regenerated on each run.
 | `model_comparison_ci.csv` | MAE differences between models and feature sets with 95% neighborhood-bootstrap confidence intervals |
 | `errors_by_actual_price_quintile.csv`, `errors_by_predicted_price_quintile.csv` | Bias check: signed error by price quintile (actual price, and predicted price as a calibration check) |
 | `correlation_matrix.csv`, `correlation_with_log_price.csv` | Spearman correlations of log price with listing and census features |
+| `airbnb_nyc.db` | SQLite database: listings, neighborhoods, boroughs, census tracts and every held-out prediction (see `docs/DATABASE.md`) |
+| `sql_*.csv` | Results of the SQL queries in `src/airbnb_price/sql/queries.sql`: error by borough and room type, worst neighborhoods per borough, census feature-set comparison, missing prices by borough, price and error by tract income quintile |
 | `rf_tuning.csv` | Only with `--tune`: random forest settings scored on the same folds |
-| `errors_by_group.png`, `errors_by_neighborhood.png`, `missing_price_comparison.png`, `census_comparison.png`, `census_method_comparison.png`, `feature_importance.png`, `bias_by_price_quintile.png`, `correlation_heatmap.png` | Figures for the report |
+| `errors_by_group.png`, `errors_by_neighborhood.png`, `missing_price_comparison.png`, `census_comparison.png`, `census_method_comparison.png`, `feature_importance.png`, `bias_by_price_quintile.png`, `correlation_heatmap.png`, `predicted_vs_actual.png` | Figures for the report |
 
 ## Repository layout
 
@@ -108,7 +111,7 @@ Everything in `outputs/` is regenerated on each run.
 config/project.yaml              Snapshot and run settings
 data/raw/                        Inside Airbnb snapshot and source notes
 data/raw/census/                 NYC census extracts (the national downloads are not committed)
-docs/                            Project plan, EDA findings, team workflow, decision log
+docs/                            Project plan, EDA findings, team workflow, decision log, database schema
 outputs/                         Results (regenerated, not committed)
 src/airbnb_price/
     cli.py                       Command line entry point: runs every step
@@ -118,6 +121,9 @@ src/airbnb_price/
     validation.py                Neighborhood-grouped cross-validation
     analysis.py                  Error breakdowns, missing-price and census comparisons
     census.py                    Census download, tract matching, verification
+    database.py                  SQLite database: build, load, run queries
+    sql/schema.sql               Database tables and constraints
+    sql/queries.sql              Analysis queries
     figures.py                   Report figures
     explore.py                   Exploratory charts
 tests/                           Unit tests and real-data regression tests

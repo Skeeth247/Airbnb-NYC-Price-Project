@@ -157,3 +157,17 @@ def test_make_figures_draws_census_methods_when_table_exists(tmp_path):
     methods.to_csv(tmp_path / "census_method_comparison.csv", index=False)
     made = {p.name for p in make_figures(tmp_path)}
     assert made == {"census_method_comparison.png"}
+
+
+def test_predicted_vs_actual_is_drawn_from_the_sql_table(tmp_path):
+    import numpy as np
+
+    from airbnb_price.figures import plot_predicted_vs_actual
+
+    rng = np.random.default_rng(0)
+    actual = np.exp(rng.normal(5, 0.8, 500))
+    predictions = pd.DataFrame({"actual_usd": actual, "predicted_usd": actual * np.exp(rng.normal(0, 0.3, 500))})
+    predictions.loc[0, "predicted_usd"] = -20.0  # linear-style negative prediction must not break the log axes
+    assert _is_png(plot_predicted_vs_actual(predictions, tmp_path / "pva.png"))
+    predictions.to_csv(tmp_path / "sql_random_forest_predictions.csv", index=False)
+    assert tmp_path / "predicted_vs_actual.png" in make_figures(tmp_path)
